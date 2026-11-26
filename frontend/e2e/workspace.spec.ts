@@ -1,0 +1,183 @@
+import { expect, test, type Page } from '@playwright/test'
+
+const timestamp = '2026-01-15T00:00:00Z'
+const session = {
+  accessToken: 'test-session',
+  user: { id: 'user-1', workspaceId: 'workspace-1', email: 'analyst@example.com', displayName: 'Demo Analyst', role: 'ADMIN' },
+}
+const source = {
+  id: 'sales', name: 'Sales database', enabled: true, type: 'MYSQL', database: 'sales', host: 'demo-mysql',
+  configured: true, status: 'CONNECTED', entityCount: 1, lastSchemaRefresh: timestamp,
+}
+const model = { id: 'model', name: 'gemma4:26b', enabled: true, isDefault: true }
+const question = 'Show sales by region.'
+const conversation = { id: 'conversation-1', title: question, connectionId: source.id, model: model.name, messages: [] }
+const summary = 'North led all regions with 170 in sales.'
+const result = {
+  queryId: 'query-1', summary, model: model.name, durationMs: 120, attempts: 1,
+  query: { entity: 'sales' },
+  chart: { type: 'BAR', category: 'region', value: 'revenue' },
+  result: {
+    columns: ['region', 'revenue'], rows: [{ region: 'North', revenue: 170 }, { region: 'South', revenue: 120 }],
+    nativeQuery: 'SELECT region, SUM(revenue) AS revenue FROM sales GROUP BY region', durationMs: 8, truncated: false,
+  },
+}
+
+async function workspace(page: Page, { signedIn = true, connections = [source] } = {}) {
+  const available = [...connections]
+  const members = [session.user]
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1', '')
+    const method = route.request().method()
+    const respond = (json: unknown) => route.fulfill({ json })
+    if (path === '/auth/refresh') return signedIn ? respond(session) : route.fulfill({ status: 401 })
+    if (path === '/auth/setup') return respond({ required: false })
+    if (path === '/auth/login') {
+      if (route.request().postDataJSON().password === 'demo-password') return respond(session)
+      return route.fulfill({ status: 401, json: { message: 'Invalid email or password.' } })
+    }
+    if (path === '/workspace/users' && method === 'GET') return respond(members)
+    if (path === '/workspace/users' && method === 'POST') {
+      const { email, displayName, role } = route.request().postDataJSON()
+      const member = { ...session.user, id: 'user-2', email, displayName, role }
+      members.push(member)
+      return respond(member)
+    }
+    if (path === '/workspace/users/user-2/role' && method === 'PUT') {
+      members[1].role = route.request().postDataJSON().role
+      return respond(members[1])
+    }
+    if (path === '/connections' && method === 'GET') return respond(available)
+    if (path === '/connections' && method === 'POST') {
+      expect(route.request().postDataJSON()).toMatchObject({ name: source.name, database: 'sales', host: 'demo-mysql' })
+      available.push(source)
+      return respond(source)
+    }
+    if (path === '/connections/test') return respond({ ok: true, message: 'Connection succeeded.' })
+    if (path === '/connections/sales/test') return respond({ ok: false, message: 'The database could not be reached.' })
+    if (path === '/connections/sales/schema') return respond({
+      connectionId: source.id,
+      entities: [{
+        name: 'orders', entityType: 'TABLE', fields: [
+          { name: 'region', dataType: 'VARCHAR', nullable: false },
+          { name: 'revenue', dataType: 'DECIMAL', nullable: false },
+        ],
+        metadata: { fieldDescriptions: { revenue: 'Total sales amount' }, indexes: [{ name: 'orders_region_idx', fields: ['region'], unique: false }] },
+      }],
+    })
+    if (path === '/models') return respond([model])
+    if (path === '/conversations' && method === 'GET') return respond([])
+    if (path === '/conversations' && method === 'POST') return respond(conversation)
+    if (path === '/conversations/' + conversation.id) return respond({
+      ...conversation, messages: [
+        { role: 'USER', content: question }, { role: 'ASSISTANT', content: summary, queryId: result.queryId },
+      ],
+    })
+    if (path === '/reports/generate') {
+      expect(route.request().postDataJSON()).toEqual({ queryId: result.queryId, format: 'CSV' })
+      return respond({ id: 'report-1', title: 'Sales by region', format: 'CSV', queryId: result.queryId, createdAt: timestamp })
+    }
+    if (path === '/reports/report-1/download') return route.fulfill({
+      contentType: 'text/csv', body: 'region,revenue\nNorth,170\nSouth,120\n',
+    })
+    throw new Error('Unexpected API request: ' + method + ' ' + path)
+  })
+}
+
+test('signs in, shows authentication errors, and remembers dark mode', async ({ page }) => {
+  await workspace(page, { signedIn: false })
+  await page.goto('/')
+  await page.getByLabel('Email', { exact: true }).fill(session.user.email)
+  await page.getByLabel('Password', { exact: true }).fill('wrong')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Invalid email or password.')
+  await page.getByLabel('Password', { exact: true }).fill('demo-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'Talk to your data.' })).toBeVisible()
+  await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+})
+
+test('adds a connection, checks its settings, and reports a failed saved test', async ({ page }) => {
+  await workspace(page, { connections: [] })
+  await page.goto('/connections')
+  await expect(page.getByText('No database connections')).toBeVisible()
+  await page.getByRole('button', { name: 'Add connection' }).first().click()
+  await page.getByLabel('Connection name').fill(source.name)
+  await page.getByLabel('Database name').fill('sales')
+  await page.getByLabel('Host', { exact: true }).fill('demo-mysql')
+  await page.getByRole('button', { name: 'Test settings' }).click()
+  await expect(page.getByRole('status')).toHaveText('Connection succeeded.')
+  await page.getByRole('button', { name: 'Access policies' }).click()
+  await page.getByRole('button', { name: 'Save connection' }).click()
+  await expect(page.getByRole('heading', { name: source.name })).toBeVisible()
+  await page.getByRole('button', { name: 'Test ' + source.name }).click()
+  await expect(page.getByRole('alert')).toHaveText('The database could not be reached.')
+  await expect(page.getByText('Unavailable', { exact: true })).toBeVisible()
+})
+
+test('loads and searches the database schema', async ({ page }) => {
+  await workspace(page)
+  let releaseSchema: () => void = () => {}
+  const pending = new Promise<void>((resolve) => { releaseSchema = resolve })
+  await page.route('**/connections/sales/schema', async (route) => {
+    await pending
+    await route.fallback()
+  })
+  await page.goto('/schema')
+  await expect(page.getByRole('status')).toHaveText('Discovering database schema…')
+  releaseSchema()
+  await expect(page.getByRole('heading', { name: 'orders' })).toBeVisible()
+  await expect(page.getByText('orders_region_idx')).toBeVisible()
+  await page.getByLabel('Search tables and fields').fill('revenue')
+  await expect(page.getByRole('rowheader', { name: 'revenue' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'region' })).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: 'Total sales amount' })).toBeVisible()
+})
+
+test('creates a member and updates their role', async ({ page }) => {
+  await workspace(page)
+  await page.goto('/settings')
+  await page.getByRole('button', { name: 'Add member' }).click()
+  await page.getByLabel('Display name').fill('Report Analyst')
+  await page.getByLabel('Email', { exact: true }).fill('reports@example.com')
+  await page.getByLabel('Password').fill('fixture-password')
+  await page.getByRole('button', { name: 'Create member' }).click()
+  await expect(page.getByRole('rowheader', { name: 'Report Analyst' })).toBeVisible()
+  await page.getByLabel('Role for Report Analyst').selectOption('VIEWER')
+  await page.getByRole('button', { name: 'Save role' }).click()
+  await expect(page.getByLabel('Role for Report Analyst')).toHaveValue('VIEWER')
+  await expect(page.getByRole('button', { name: 'Save role' })).toBeDisabled()
+})
+
+test('renders streamed analytics results, query details, charts, and an export', async ({ page }) => {
+  await workspace(page)
+  let finishRequest: () => void = () => {}
+  const pending = new Promise<void>((resolve) => { finishRequest = resolve })
+  await page.route('**/chat/stream', async (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ conversationId: conversation.id, connectionId: source.id, model: model.name, question })
+    await pending
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'event: progress\ndata: {"message":"Executing query"}\n\nevent: result\ndata: ' + JSON.stringify(result) + '\n\n',
+    })
+  })
+  await page.goto('/')
+  await page.getByLabel('Ask a question').fill(question)
+  await page.getByRole('button', { name: 'Send question' }).click()
+  await expect(page.getByRole('status')).toHaveText('Understanding your question…')
+  finishRequest()
+  await expect(page.getByText(summary)).toBeVisible()
+  await page.getByRole('tab', { name: 'Data table' }).click()
+  await expect(page.getByRole('cell', { name: '170' })).toBeVisible()
+  await page.getByRole('tab', { name: 'Chart', exact: true }).click()
+  await expect(page.getByRole('img', { name: /North.*South/ }).locator('canvas')).toBeVisible()
+  await page.getByRole('tab', { name: 'Query', exact: true }).click()
+  await expect(page.getByText('Generated query', { exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Generated SQL' })).toBeAttached()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export', exact: true }).click()
+  expect((await download).suggestedFilename()).toBe('Sales by region.csv')
+})

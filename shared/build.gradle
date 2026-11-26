@@ -1,0 +1,7 @@
+plugins { id 'java-library' }
+
+dependencies {
+    api platform(libs.boot.bom)
+    api 'com.fasterxml.jackson.core:jackson-databind'
+    api 'org.springframework.data:spring-data-commons'
+}

@@ -1,0 +1,30 @@
+plugins {
+    alias(libs.plugins.boot) apply false
+}
+
+allprojects {
+    group = 'ai.datatalk'
+    version = '0.1.0'
+}
+
+subprojects {
+    plugins.withType(JavaPlugin).configureEach {
+        java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+        dependencies {
+            implementation platform(libs.boot.bom)
+            implementation platform(libs.ai.bom)
+            testImplementation 'org.junit.jupiter:junit-jupiter'
+            testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.encoding = 'UTF-8'
+            options.compilerArgs += '-parameters'
+        }
+
+        tasks.withType(Test).configureEach {
+            useJUnitPlatform()
+        }
+    }
+}

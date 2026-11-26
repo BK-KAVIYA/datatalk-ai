@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: datatalk
+    metrics_path: /actuator/prometheus
+    authorization:
+      credentials_file: /tmp/scrape-token
+    static_configs:
+      - targets: [datatalk-backend:8080, datatalk-mcp-server:8081]

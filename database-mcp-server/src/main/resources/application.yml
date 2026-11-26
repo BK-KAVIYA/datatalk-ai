@@ -1,0 +1,56 @@
+server:
+  port: ${MCP_SERVER_PORT:8081}
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    max-http-form-post-size: 128KB
+spring:
+  application:
+    name: datatalk-database-mcp
+  main:
+    banner-mode: "off"
+  threads:
+    virtual:
+      enabled: true
+  data:
+    mongodb:
+      uri: ${APP_MONGODB_URI:mongodb://localhost:27017/datatalk}
+  ai:
+    mcp:
+      server:
+        name: datatalk-database
+        version: 1.0.0
+        type: SYNC
+        protocol: STREAMABLE
+        annotation-scanner:
+          enabled: false
+        request-timeout: ${MCP_REQUEST_TIMEOUT:45s}
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
+datatalk:
+  mcp:
+    service-credential: ${MCP_SERVICE_CREDENTIAL}
+    encryption-key: ${CREDENTIAL_ENCRYPTION_KEY}
+    max-rows: ${QUERY_MAX_ROWS:1000}
+    max-response-bytes: ${QUERY_MAX_RESPONSE_BYTES:2097152}
+    schema-sample-size: ${SCHEMA_SAMPLE_SIZE:100}
+    max-databases: ${QUERY_MAX_ACTIVE_CONNECTIONS:24}
+    max-concurrent: ${QUERY_MAX_CONCURRENT:12}
+    timeout-seconds: ${QUERY_TIMEOUT_SECONDS:30}
+    allowed-hosts: ${DATABASE_ALLOWED_HOSTS:}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+logging:
+  level:
+    org.mongodb.driver: WARN
+    com.zaxxer.hikari: WARN

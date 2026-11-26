@@ -1,0 +1,16 @@
+[versions]
+spring-boot = "3.5.15"
+spring-ai = "1.1.8"
+poi = "6.0.0"
+openhtml = "1.1.114"
+springdoc = "2.10.1"
+
+[libraries]
+boot-bom = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+ai-bom = { module = "org.springframework.ai:spring-ai-bom", version.ref = "spring-ai" }
+poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }
+openhtmltopdf = { module = "io.github.openhtmltopdf:openhtmltopdf-pdfbox", version.ref = "openhtml" }
+springdoc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
+
+[plugins]
+boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

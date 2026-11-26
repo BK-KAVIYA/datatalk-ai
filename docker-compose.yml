@@ -1,0 +1,229 @@
+name: datatalk-ai
+
+x-metadata-env: &metadata-env
+  APP_MONGODB_URI: mongodb://datatalk:${APP_MONGO_PASSWORD:?generate APP_MONGO_PASSWORD}@datatalk-mongodb:27017/datatalk?authSource=datatalk
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?generate CREDENTIAL_ENCRYPTION_KEY}
+  MCP_SERVICE_CREDENTIAL: ${MCP_SERVICE_CREDENTIAL:?generate MCP_SERVICE_CREDENTIAL}
+  JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70
+
+services:
+  datatalk-frontend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/frontend.Dockerfile
+    restart: unless-stopped
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  datatalk-backend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/java.Dockerfile
+      args:
+        APP_MODULE: backend:app
+    restart: unless-stopped
+    environment:
+      <<: *metadata-env
+      APP_PORT: 8080
+      MCP_SERVER_URL: http://datatalk-mcp-server:8081/mcp
+      JWT_SECRET: ${JWT_SECRET:?generate JWT_SECRET}
+      INITIAL_ADMIN_SETUP_TOKEN: ${INITIAL_ADMIN_SETUP_TOKEN:?generate INITIAL_ADMIN_SETUP_TOKEN}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-https://ollama.tools-treinetic.xyz}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma4:26b}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-120}
+      OLLAMA_CONTEXT_TOKENS: ${OLLAMA_CONTEXT_TOKENS:-8192}
+      OLLAMA_MAX_OUTPUT_TOKENS: ${OLLAMA_MAX_OUTPUT_TOKENS:-1800}
+      OLLAMA_TEMPERATURE: ${OLLAMA_TEMPERATURE:-0.1}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      AI_SEND_RESULT_SAMPLE: ${AI_SEND_RESULT_SAMPLE:-false}
+      AI_MAX_QUERY_RETRIES: ${AI_MAX_QUERY_RETRIES:-2}
+      AI_MAX_CONCURRENT_REQUESTS: ${AI_MAX_CONCURRENT_REQUESTS:-6}
+      CHAT_REQUEST_TIMEOUT_SECONDS: ${CHAT_REQUEST_TIMEOUT_SECONDS:-420}
+      APP_TIME_ZONE: ${APP_TIME_ZONE:-UTC}
+      OPENAPI_ENABLED: ${OPENAPI_ENABLED:-true}
+    depends_on:
+      datatalk-mongodb:
+        condition: service_healthy
+      datatalk-mcp-server:
+        condition: service_healthy
+    networks: [edge, control]
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  datatalk-mcp-server:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/java.Dockerfile
+      args:
+        APP_MODULE: database-mcp-server
+    restart: unless-stopped
+    environment:
+      <<: *metadata-env
+      DATABASE_ALLOWED_HOSTS: ${DATABASE_ALLOWED_HOSTS:-}
+      MCP_SERVER_PORT: 8081
+      QUERY_TIMEOUT_SECONDS: ${QUERY_TIMEOUT_SECONDS:-30}
+      QUERY_MAX_ROWS: ${QUERY_MAX_ROWS:-1000}
+      QUERY_MAX_RESPONSE_BYTES: ${QUERY_MAX_RESPONSE_BYTES:-2097152}
+      QUERY_MAX_ACTIVE_CONNECTIONS: ${QUERY_MAX_ACTIVE_CONNECTIONS:-24}
+      QUERY_MAX_CONCURRENT: ${QUERY_MAX_CONCURRENT:-12}
+      SCHEMA_SAMPLE_SIZE: ${SCHEMA_SAMPLE_SIZE:-100}
+    depends_on:
+      datatalk-mongodb:
+        condition: service_healthy
+    networks: [control, data]
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8081/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  datatalk-mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: datatalk_admin
+      MONGO_INITDB_ROOT_PASSWORD: ${APP_MONGO_ROOT_PASSWORD:?generate APP_MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: datatalk
+      APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?generate APP_MONGO_PASSWORD}
+    volumes:
+      - metadata:/data/db
+      - ./infrastructure/demo-data/metadata.js:/docker-entrypoint-initdb.d/metadata.js:ro
+    networks: [control]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 20
+
+  datatalk-gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      GATEWAY_ADDRESS: ${GATEWAY_ADDRESS:-:80}
+    ports:
+      - "${APP_BIND_IP:-127.0.0.1}:${GATEWAY_PORT:-8080}:80"
+      - "${APP_BIND_IP:-127.0.0.1}:${GATEWAY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on:
+      datatalk-frontend:
+        condition: service_healthy
+      datatalk-backend:
+        condition: service_healthy
+
+  demo-mysql:
+    profiles: [demo]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/demo-mysql.Dockerfile
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASSWORD:-}
+      MYSQL_DATABASE: sales
+      DEMO_DB_READ_PASSWORD: ${DEMO_DB_READ_PASSWORD:-}
+    volumes:
+      - demo-mysql:/var/lib/mysql
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$${DEMO_DB_READ_PASSWORD} mysql --host=127.0.0.1 --user=datatalk_reader --ssl-mode=REQUIRED sales --batch --execute='SELECT 1'"]
+      interval: 6s
+      timeout: 5s
+      start_period: 30s
+      retries: 20
+
+  demo-mongodb:
+    profiles: [demo]
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: demo_admin
+      MONGO_INITDB_ROOT_PASSWORD: ${DEMO_MONGO_ROOT_PASSWORD:-}
+      MONGO_INITDB_DATABASE: sales
+      DEMO_DB_READ_PASSWORD: ${DEMO_DB_READ_PASSWORD:-}
+    volumes:
+      - demo-mongodb:/data/db
+      - ./infrastructure/demo-data/mongo.js:/docker-entrypoint-initdb.d/10-data.js:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 6s
+      timeout: 5s
+      start_period: 20s
+      retries: 20
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    depends_on: [datatalk-backend, datatalk-mcp-server]
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    environment:
+      MCP_SERVICE_CREDENTIAL: ${MCP_SERVICE_CREDENTIAL:?generate MCP_SERVICE_CREDENTIAL}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        printf '%s' "$${MCP_SERVICE_CREDENTIAL}" > /tmp/scrape-token
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
+    networks: [control]
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:13.3.2
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ -z "$${GF_SECURITY_ADMIN_PASSWORD}" ]; then
+          printf '%s\n' 'Set GRAFANA_ADMIN_PASSWORD before enabling the monitoring profile.' >&2
+          exit 1
+        fi
+        exec /run.sh
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+    networks: [control]
+
+  ollama:
+    profiles: [local-model]
+    image: ollama/ollama:0.40.17
+    volumes:
+      - ollama-data:/root/.ollama
+    networks: [edge]
+
+networks:
+  edge:
+  control:
+    internal: true
+  data:
+
+volumes:
+  metadata:
+  caddy-data:
+  caddy-config:
+  demo-mysql:
+  demo-mongodb:
+  prometheus-data:
+  grafana-data:
+  ollama-data:

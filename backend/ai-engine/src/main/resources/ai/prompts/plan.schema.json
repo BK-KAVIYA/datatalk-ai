@@ -1,0 +1,232 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "query",
+    "clarification"
+  ],
+  "properties": {
+    "clarification": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    },
+    "query": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source",
+        "operation",
+        "joins",
+        "sort",
+        "limit"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "enum": [
+            "1.0"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "SELECT",
+            "FIND",
+            "COUNT",
+            "DISTINCT",
+            "AGGREGATE"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "function",
+              "alias"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "function": {
+                "enum": [
+                  "COUNT",
+                  "SUM",
+                  "AVG",
+                  "MIN",
+                  "MAX"
+                ]
+              },
+              "alias": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "dateGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "unit",
+              "alias"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "unit": {
+                "enum": [
+                  "YEAR",
+                  "QUARTER",
+                  "MONTH",
+                  "WEEK",
+                  "DAY"
+                ]
+              },
+              "alias": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "targetEntity",
+              "targetField"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "targetEntity": {
+                "type": "string"
+              },
+              "targetField": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "operator"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "operator": {
+                "enum": [
+                  "EQ",
+                  "NE",
+                  "GT",
+                  "GTE",
+                  "LT",
+                  "LTE",
+                  "IN",
+                  "NOT_IN",
+                  "BETWEEN",
+                  "IS_NULL",
+                  "IS_NOT_NULL",
+                  "CONTAINS",
+                  "STARTS_WITH",
+                  "ENDS_WITH"
+                ]
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "filterLogic": {
+          "enum": [
+            "AND",
+            "OR"
+          ]
+        },
+        "sort": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "direction"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "direction": {
+                "enum": [
+                  "ASC",
+                  "DESC"
+                ]
+              }
+            }
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

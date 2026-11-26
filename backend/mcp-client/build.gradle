@@ -1,0 +1,7 @@
+plugins { id 'java-library' }
+
+dependencies {
+    api project(':shared')
+    implementation 'org.springframework.ai:spring-ai-starter-mcp-client'
+    implementation 'org.springframework:spring-web'
+}

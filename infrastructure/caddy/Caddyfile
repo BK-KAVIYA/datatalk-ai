@@ -1,0 +1,24 @@
+{
+    admin off
+}
+
+{$GATEWAY_ADDRESS::80} {
+    header {
+        -Server
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy no-referrer
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
+
+    @backend path /api/* /v3/api-docs* /swagger-ui* /actuator/health
+    handle @backend {
+        reverse_proxy datatalk-backend:8080 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy datatalk-frontend:8080
+    }
+}

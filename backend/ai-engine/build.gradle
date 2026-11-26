@@ -1,0 +1,9 @@
+plugins { id 'java-library' }
+
+dependencies {
+    api project(':shared')
+    implementation project(':backend:mcp-client')
+    api 'org.springframework.ai:spring-ai-model'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    testImplementation 'org.mockito:mockito-core'
+}
