@@ -159,7 +159,7 @@ class DashboardsController {
     private Dashboard editable(AuthenticatedUser actor, String id) {
         actor.requireAnalyst();
         Dashboard result = find(actor, id);
-        if (!Objects.equals(result.ownerId(), actor.id()) && !"ADMIN".equals(actor.role())) {
+        if (!Objects.equals(result.ownerId(), actor.id()) && !actor.workspaceAdmin()) {
             throw ApiException.forbidden("Only the dashboard owner or an administrator can edit it.");
         }
         return result;

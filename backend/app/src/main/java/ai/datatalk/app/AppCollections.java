@@ -17,6 +17,14 @@ class AppCollections {
             mongo.indexOps("users").createIndex(new Index("email", Direction.ASC).unique());
             mongo.indexOps("refreshTokens").createIndex(new Index("tokenHash", Direction.ASC).unique());
             mongo.indexOps("refreshTokens").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
+            mongo.indexOps("refreshTokens").createIndex(new Index("userId", Direction.ASC).on("lastUsedAt", Direction.DESC));
+            mongo.indexOps("refreshTokens").createIndex(new Index("previousTokenHash", Direction.ASC).sparse());
+            mongo.indexOps("users").createIndex(new Index("googleSubject", Direction.ASC).unique().sparse());
+            mongo.indexOps("users").createIndex(new Index("workspaceId", Direction.ASC).on("displayName", Direction.ASC));
+            mongo.indexOps("authTokens").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
+            mongo.indexOps("oauthStates").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
+            mongo.indexOps("authTokens").createIndex(new Index("userId", Direction.ASC).on("purpose", Direction.ASC)
+                .on("createdAt", Direction.DESC));
             mongo.indexOps("connections").createIndex(new Index("workspaceId", Direction.ASC).on("name", Direction.ASC));
             mongo.indexOps("conversations").createIndex(new Index("workspaceId", Direction.ASC)
                 .on("ownerId", Direction.ASC).on("updatedAt", Direction.DESC));

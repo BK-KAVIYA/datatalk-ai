@@ -5,9 +5,10 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { Brand, Failure } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { useConnections, useConversations, useModels } from '@/hooks/data'
+import { useSignOut } from '@/features/auth/use-sign-out'
 import { api, json } from '@/services/api'
 import { useWorkspace } from '@/stores/workspace'
-import type { Conversation } from '@/types/api'
+import { isPlatformAdmin, isWorkspaceAdmin, type Conversation } from '@/types/api'
 
 const groups = [
   { label: 'Workspace', entries: [
@@ -24,15 +25,14 @@ const groups = [
   ] },
   { label: 'Administration', entries: [
     { label: 'AI models', path: '/models', icon: Cpu },
-    { label: 'Benchmarks', path: '/benchmarks', icon: FlaskConical, adminOnly: true },
-    { label: 'Audit logs', path: '/audit', icon: ScrollText, adminOnly: true },
+    { label: 'Benchmarks', path: '/benchmarks', icon: FlaskConical, access: 'platform' },
+    { label: 'Audit logs', path: '/audit', icon: ScrollText, access: 'workspace' },
     { label: 'Settings', path: '/settings', icon: Settings },
   ] },
 ]
 
 export default function Layout() {
   const session = useWorkspace((state) => state.session)
-  const setSession = useWorkspace((state) => state.setSession)
   const connectionId = useWorkspace((state) => state.connectionId)
   const setConnectionId = useWorkspace((state) => state.setConnectionId)
   const model = useWorkspace((state) => state.model)
@@ -73,15 +73,7 @@ export default function Layout() {
       navigate('/chat/' + conversation.id)
     },
   })
-  const logout = useMutation({
-    mutationFn: () => api<void>('/auth/logout', json('POST'), false),
-    onSuccess: async () => {
-      await cache.cancelQueries()
-      cache.clear()
-      setSession(null)
-      navigate('/', { replace: true })
-    },
-  })
+  const logout = useSignOut()
 
   const matchingConversations = (conversations.data ?? []).filter(({ title }) => title.toLowerCase().includes(conversationSearch.trim().toLowerCase()))
   const title = location.pathname.startsWith('/chat/') ? 'Analytics' : groups.flatMap((group) => group.entries).find((entry) => entry.path === location.pathname)?.label ?? 'Workspace'
@@ -101,7 +93,7 @@ export default function Layout() {
         <nav className="sidebar-scroll">
           {groups.map((group) => <section className="nav-group" key={group.label} aria-label={group.label}>
             <h2>{group.label}</h2>
-            {group.entries.filter((entry) => !('adminOnly' in entry && entry.adminOnly) || session.user.role === 'ADMIN').map(({ label, path, icon: Icon }) =>
+            {group.entries.filter((entry) => !('access' in entry) || (entry.access === 'platform' ? isPlatformAdmin(session.user) : isWorkspaceAdmin(session.user))).map(({ label, path, icon: Icon }) =>
               <NavLink key={path} to={path} end className={({ isActive }) => 'nav-item' + (isActive || (path === '/' && location.pathname.startsWith('/chat/')) ? ' nav-active' : '')}>
                 <Icon size={17} aria-hidden />{label}
               </NavLink>,
@@ -118,7 +110,6 @@ export default function Layout() {
           {profileOpen && <div className="profile-menu">
             <span>{session.user.email}</span>
             <Button variant="ghost" onClick={() => logout.mutate()} disabled={logout.isPending}><LogOut size={16} /> Sign out</Button>
-            {logout.isError && <Failure error={logout.error} />}
           </div>}
           <button className="profile-toggle" onClick={() => setProfileOpen(!profileOpen)} aria-expanded={profileOpen}>
             <span className="avatar">{initials}</span><span className="profile-name"><strong>{session.user.displayName}</strong><small>{session.user.role.toLowerCase()}</small></span><ChevronUp size={15} aria-hidden />

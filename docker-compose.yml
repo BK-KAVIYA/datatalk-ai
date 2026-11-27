@@ -30,6 +30,7 @@ services:
       <<: *metadata-env
       APP_PORT: 8080
       MCP_SERVER_URL: http://datatalk-mcp-server:8081/mcp
+      LOCAL_DATABASE_HOST: ${LOCAL_DATABASE_HOST:-host.docker.internal}
       JWT_SECRET: ${JWT_SECRET:?generate JWT_SECRET}
       INITIAL_ADMIN_SETUP_TOKEN: ${INITIAL_ADMIN_SETUP_TOKEN:?generate INITIAL_ADMIN_SETUP_TOKEN}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
@@ -46,6 +47,24 @@ services:
       CHAT_REQUEST_TIMEOUT_SECONDS: ${CHAT_REQUEST_TIMEOUT_SECONDS:-420}
       APP_TIME_ZONE: ${APP_TIME_ZONE:-UTC}
       OPENAPI_ENABLED: ${OPENAPI_ENABLED:-true}
+      # Public authentication. Leave GOOGLE_* or SMTP_* empty to turn those features off (self-hosted friendly).
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
+      AUTH_REGISTRATION_ENABLED: ${AUTH_REGISTRATION_ENABLED:-true}
+      AUTH_EMAIL_VERIFICATION: ${AUTH_EMAIL_VERIFICATION:-auto}
+      AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-30}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      SMTP_SSL: ${SMTP_SSL:-false}
+      MAIL_FROM: ${MAIL_FROM:-DataTalk AI <no-reply@localhost>}
+      MAIL_LOG_LINKS: ${MAIL_LOG_LINKS:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Lets new users add the synthetic demo databases without seeing their read-only password.
+      DEMO_CONNECTIONS_ENABLED: ${DEMO_CONNECTIONS_ENABLED:-true}
+      DEMO_DB_READ_PASSWORD: ${DEMO_DB_READ_PASSWORD:-}
     depends_on:
       datatalk-mongodb:
         condition: service_healthy
@@ -76,6 +95,8 @@ services:
       QUERY_MAX_ACTIVE_CONNECTIONS: ${QUERY_MAX_ACTIVE_CONNECTIONS:-24}
       QUERY_MAX_CONCURRENT: ${QUERY_MAX_CONCURRENT:-12}
       SCHEMA_SAMPLE_SIZE: ${SCHEMA_SAMPLE_SIZE:-100}
+    # Makes host.docker.internal resolve on Linux too (Docker Desktop provides it already).
+    extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       datatalk-mongodb:
         condition: service_healthy
@@ -204,6 +225,15 @@ services:
       - grafana-data:/var/lib/grafana
       - ./infrastructure/monitoring/grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
     networks: [control]
+
+  # Development mail catcher: set SMTP_HOST=mailpit, SMTP_PORT=1025, SMTP_STARTTLS=false and open http://127.0.0.1:8025.
+  mailpit:
+    profiles: [mail]
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "${APP_BIND_IP:-127.0.0.1}:${MAILPIT_PORT:-8025}:8025"
+    networks: [edge]
 
   ollama:
     profiles: [local-model]

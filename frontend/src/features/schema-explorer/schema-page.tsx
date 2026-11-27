@@ -9,12 +9,13 @@ import { api, json } from '@/services/api'
 import { useWorkspace } from '@/stores/workspace'
 import type { Schema } from '@/types/api'
 import { ApprovedRelationships } from './approved-relationships'
+import { isWorkspaceAdmin } from '@/types/api'
 
 const percentage = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 
 export default function SchemaPage() {
   const connectionId = useWorkspace((state) => state.connectionId)
-  const admin = useWorkspace((state) => state.session?.user.role === 'ADMIN')
+  const admin = useWorkspace((state) => isWorkspaceAdmin(state.session?.user))
   const connections = useConnections()
   const schema = useSchema(connectionId || undefined)
   const cache = useQueryClient()

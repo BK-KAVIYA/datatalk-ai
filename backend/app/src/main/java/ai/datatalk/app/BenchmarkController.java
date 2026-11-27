@@ -155,7 +155,7 @@ class BenchmarkController {
     }
 
     private static void requireAdmin(AuthenticatedUser actor) {
-        if (!actor.role().equals("ADMIN")) {
+        if (!actor.platformAdmin()) {
             throw ApiException.forbidden("Administrator access is required.");
         }
     }

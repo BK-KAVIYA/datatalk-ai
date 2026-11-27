@@ -6,9 +6,10 @@ import { useModels } from '@/hooks/data'
 import { api, json } from '@/services/api'
 import { useWorkspace } from '@/stores/workspace'
 import type { Model } from '@/types/api'
+import { isPlatformAdmin } from '@/types/api'
 
 function ModelCard({ model }: { model: Model }) {
-  const admin = useWorkspace((state) => state.session?.user.role === 'ADMIN')
+  const admin = useWorkspace((state) => isPlatformAdmin(state.session?.user))
   const selected = useWorkspace((state) => state.model)
   const select = useWorkspace((state) => state.setModel)
   const test = useMutation({

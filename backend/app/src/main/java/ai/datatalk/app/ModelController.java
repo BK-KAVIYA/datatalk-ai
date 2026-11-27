@@ -28,12 +28,12 @@ class ModelController {
     @GetMapping
     List<ModelView> models(@AuthenticationPrincipal AuthenticatedUser actor) {
         return available().stream().map(name -> new ModelView(id(name), name, true,
-            name.equals(ollama.defaultModel()), actor.role().equals("ADMIN") ? ollama.baseUrl() : null)).toList();
+            name.equals(ollama.defaultModel()), actor.platformAdmin() ? ollama.baseUrl() : null)).toList();
     }
 
     @PostMapping("/{id}/test")
     ModelTest test(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable String id) {
-        if (!actor.role().equals("ADMIN")) {
+        if (!actor.platformAdmin()) {
             throw ApiException.forbidden("Administrator access is required.");
         }
         String name = available().stream().filter(model -> id(model).equals(id)).findFirst()

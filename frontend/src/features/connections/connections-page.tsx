@@ -11,6 +11,7 @@ import { useConnections } from '@/hooks/data'
 import { api, json } from '@/services/api'
 import { useWorkspace } from '@/stores/workspace'
 import type { Connection, ConnectionInput, DatabaseType } from '@/types/api'
+import { isWorkspaceAdmin } from '@/types/api'
 
 const integer = (minimum: number, maximum: number) => z.string().refine((value) => !value || (/^\d+$/.test(value) && Number(value) >= minimum && Number(value) <= maximum), 'Enter a whole number from ' + minimum + ' to ' + maximum + '.')
 const connectionFields = z.object({
@@ -237,7 +238,7 @@ function ConnectionCard({ connection, manage, edit }: { connection: Connection; 
 
 export default function ConnectionsPage() {
   const connections = useConnections()
-  const manage = useWorkspace((state) => state.session?.user.role === 'ADMIN')
+  const manage = useWorkspace((state) => isWorkspaceAdmin(state.session?.user))
   const [form, setForm] = useState<Connection | 'new' | null>(null)
   const create = manage && <Button onClick={() => setForm('new')}><Plus size={17} /> Add connection</Button>
 

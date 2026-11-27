@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { useConnections, useSchema } from '@/hooks/data'
 import { api, json } from '@/services/api'
 import { useWorkspace } from '@/stores/workspace'
+import { isWorkspaceAdmin } from '@/types/api'
 
 interface Term {
   id: string
@@ -108,7 +109,7 @@ function MetricCard({ metric, admin }: { metric: Metric; admin: boolean }) {
 }
 
 export default function GlossaryPage() {
-  const admin = useWorkspace((state) => state.session?.user.role === 'ADMIN')
+  const admin = useWorkspace((state) => isWorkspaceAdmin(state.session?.user))
   const [kind, setKind] = useState<'terms' | 'metrics'>('terms')
   const [open, setOpen] = useState(false)
   const terms = useQuery({ queryKey: ['glossary'], enabled: kind === 'terms', queryFn: ({ signal }) => api<Term[]>('/glossary', { signal }) })

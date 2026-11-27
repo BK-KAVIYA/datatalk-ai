@@ -42,11 +42,14 @@ public class ConnectionService {
     private final MongoTemplate mongo;
     private final DatabaseMcpClient mcp;
     private final CredentialCipher cipher;
+    private final String localDatabaseHost;
 
-    ConnectionService(MongoTemplate mongo, DatabaseMcpClient mcp, @Value("${CREDENTIAL_ENCRYPTION_KEY:}") String key) {
+    ConnectionService(MongoTemplate mongo, DatabaseMcpClient mcp, @Value("${CREDENTIAL_ENCRYPTION_KEY:}") String key,
+                      @Value("${LOCAL_DATABASE_HOST:}") String localDatabaseHost) {
         this.mongo = mongo;
         this.mcp = mcp;
         this.cipher = new CredentialCipher(key);
+        this.localDatabaseHost = clean(localDatabaseHost);
     }
 
     public ConnectionView requireActive(AuthenticatedUser actor, String id) {
@@ -74,9 +77,26 @@ public class ConnectionService {
         return view(document);
     }
 
+    /** Demo connections are created from server-side settings, so users never see or submit their credentials. */
+    ConnectionView createDemo(AuthenticatedUser actor, ConnectionInput input) {
+        actor.requireAdmin();
+        ConnectionConfig config = toConfig(actor, UUID.randomUUID().toString(), input, null);
+        var document = persistable(config, new Date()).append("demo", true);
+        mongo.insert(document, COLLECTION);
+        return view(document);
+    }
+
+    List<ConnectionView> demoConnections(AuthenticatedUser actor) {
+        return mongo.find(query(where("workspaceId").is(actor.workspaceId()).and("demo").is(true)).with(Sort.by("name")),
+            Document.class, COLLECTION).stream().map(this::view).toList();
+    }
+
     ConnectionView update(AuthenticatedUser actor, String id, ConnectionInput input) {
         actor.requireAdmin();
         Document prior = find(actor, id);
+        if (prior.getBoolean("demo", false)) {
+            throw ApiException.badRequest("DEMO_CONNECTION_READ_ONLY", "Demo connections cannot be edited. Remove it and add your own database instead.");
+        }
         ConnectionConfig config = toConfig(actor, id, input, read(prior));
         Document replacement = persistable(config, prior.getDate("createdAt"));
         var result = mongo.getCollection(COLLECTION).replaceOne(
@@ -172,7 +192,7 @@ public class ConnectionService {
             config.type() == DatabaseType.MONGODB && config.host() == null,
             document.getDate("createdAt").toInstant(), document.getDate("updatedAt").toInstant(),
             document.getDate("lastSchemaRefresh") == null ? null : document.getDate("lastSchemaRefresh").toInstant(),
-            document.getInteger("entityCount", 0)
+            document.getInteger("entityCount", 0), document.getBoolean("demo", false)
         );
     }
 
@@ -220,12 +240,40 @@ public class ConnectionService {
         return input;
     }
 
+    /**
+     * DataTalk runs in containers, where "localhost" is the container itself. When the operator names the address of
+     * the machine running DataTalk (for Docker, host.docker.internal), a loopback host is rewritten to it, so connection
+     * strings copied from local tools work. The rewritten host still has to be in DATABASE_ALLOWED_HOSTS. A MongoDB
+     * replica-set name is dropped because the members advertise loopback addresses that are unreachable from here;
+     * DataTalk then talks to that one server directly.
+     */
+    static ConnectionInput forLocalHost(ConnectionInput input, String localHost) {
+        String host = clean(input.host());
+        if (localHost == null || host == null || !isLoopback(host)) {
+            return input;
+        }
+        String replicaSet = input.type() == DatabaseType.MONGODB ? null : input.replicaSet();
+        return new ConnectionInput(input.id(), input.name(), input.type(), input.connectionString(), localHost,
+            input.port(), input.database(), input.username(), input.password(), input.uri(), input.authDatabase(),
+            input.tlsMode(), replicaSet, input.connectTimeoutSeconds(), input.queryTimeoutSeconds(), input.maxPoolSize(),
+            input.enabled(), input.allowedEntities(), input.excludedFields());
+    }
+
+    private static boolean isLoopback(String host) {
+        String value = host.toLowerCase(java.util.Locale.ROOT);
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        return value.equals("localhost") || value.endsWith(".localhost") || value.equals("::1") || value.equals("0.0.0.0")
+            || value.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+    }
+
     private static String label(DatabaseType type) {
         return type == DatabaseType.MYSQL ? "MySQL" : "MongoDB";
     }
 
     private ConnectionConfig toConfig(AuthenticatedUser actor, String id, ConnectionInput rawInput, ConnectionConfig prior) {
-        ConnectionInput input = resolve(rawInput);
+        ConnectionInput input = forLocalHost(resolve(rawInput), localDatabaseHost);
         String host = clean(input.host());
         String uri = clean(input.uri());
         String password = input.password();
@@ -291,7 +339,7 @@ public class ConnectionService {
                                  int connectTimeoutSeconds, int queryTimeoutSeconds, int maxPoolSize,
                                  boolean enabled, List<String> allowedEntities, List<String> excludedFields,
                                  boolean configured, boolean uriConfigured, Instant createdAt, Instant updatedAt,
-                                 Instant lastSchemaRefresh, int entityCount) {
+                                 Instant lastSchemaRefresh, int entityCount, boolean demo) {
         @JsonProperty("status")
         public String status() {
             return !enabled ? "DISABLED" : lastSchemaRefresh == null ? "UNVERIFIED" : "CONNECTED";

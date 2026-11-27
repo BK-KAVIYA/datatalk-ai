@@ -1,5 +1,7 @@
 server:
   port: ${APP_PORT:8080}
+  # Trust X-Forwarded-For only from private-network proxies (the gateway), so rate limits see the real client.
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:native}
   error:
     include-message: never
     include-stacktrace: never

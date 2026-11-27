@@ -51,13 +51,14 @@ docker compose --profile demo up --build -d --wait
 
 Open **http://127.0.0.1:8080**, then:
 
-1. **Create your workspace.** Enter a display name, your email, a password of 12 to 72 characters, and the setup token from `.env`:
+1. **Set up the instance.** The first screen creates the platform administrator. Enter a display name, your email, a password of 12 to 72 characters, and the setup token from `.env`:
    ```sh
    grep '^INITIAL_ADMIN_SETUP_TOKEN=' .env | cut -d= -f2
    ```
-   The setup screen closes once the first administrator exists. Add other people later from **Settings**.
-2. **Add a connection** to one of the bundled demo databases (see below).
-3. **Ask a question** in **Analytics**, for example "How many customers are there?" The demo data has 30.
+   The setup screen closes once that account exists.
+2. **Invite users.** After setup, anyone can **Create an account** on the sign-in page and gets a private personal workspace. Google sign-in, email verification and password reset turn on when you configure them; see [Accounts and authentication](docs/AUTHENTICATION.md).
+3. **Start with data.** New users choose **Explore demo data** (no credentials needed) or **Connect your database**.
+4. **Ask a question** in **Analytics**, for example "How many customers are there?" The demo data has 30.
 
 > Port 8080 already in use? Start with `GATEWAY_PORT=8081 GATEWAY_HTTPS_PORT=8444 docker compose --profile demo up -d --wait` and open port 8081 instead.
 
@@ -268,6 +269,7 @@ sequenceDiagram
 - **Least exposure.** Only allowed tables and non-excluded fields reach the model, the validator and the results. Result sampling to the model is off by default (`AI_SEND_RESULT_SAMPLE=false`).
 - **Credentials.** Database passwords are encrypted at rest with `CREDENTIAL_ENCRYPTION_KEY` and never returned by the API. The backend and the MCP server authenticate to each other with `MCP_SERVICE_CREDENTIAL`.
 - **Network.** The MCP server only connects to hosts listed in `DATABASE_ALLOWED_HOSTS`. Only the gateway publishes ports, bound to `127.0.0.1` by default.
+- **Accounts and workspaces.** Anyone can sign up and gets a personal workspace. All data is scoped to a workspace, and the platform administrator has no access to other workspaces' data. Sessions use 15-minute access tokens and rotating HttpOnly refresh cookies, with reuse detection. Details are in [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
 - **Accountability.** Connection changes, tests and queries are written to audit logs, which administrators can view.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
@@ -289,7 +291,12 @@ All settings live in `.env`. `./infrastructure/dev-env.sh` creates it from [.env
 | `DATABASE_ALLOWED_HOSTS` | `demo-mysql,demo-mongodb` | Database hosts the MCP server may connect to |
 | `QUERY_TIMEOUT_SECONDS` / `QUERY_MAX_ROWS` | `30` / `1000` | Per-query limits |
 | `APP_TIME_ZONE` | `Asia/Colombo` | Time zone for "today", "this month" and similar |
-| `INITIAL_ADMIN_SETUP_TOKEN` | generated | One-time token that creates the first administrator |
+| `INITIAL_ADMIN_SETUP_TOKEN` | generated | One-time token that creates the platform administrator |
+| `APP_PUBLIC_URL` | empty | Address users open; needed for email links and Google sign-in |
+| `AUTH_REGISTRATION_ENABLED` | `true` | Allow public sign-up |
+| `AUTH_EMAIL_VERIFICATION` | `auto` | Require email verification when SMTP is configured (`required` / `disabled` to force) |
+| `SMTP_HOST` and related | empty | Mail server for verification and password reset |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Optional Google sign-in |
 | `JWT_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `MCP_SERVICE_CREDENTIAL` | generated | Keep secret, and back up the encryption key |
 
 **Compose profiles:**
@@ -299,6 +306,7 @@ All settings live in `.env`. `./infrastructure/dev-env.sh` creates it from [.env
 | `demo` | Demo MySQL and MongoDB with synthetic sales data |
 | `local-model` | A local Ollama container. Run `docker compose exec ollama ollama pull <model>` after starting it |
 | `monitoring` | Prometheus, and Grafana on port 3000 |
+| `mail` | Mailpit, a local mail catcher at http://127.0.0.1:8025 for testing verification and reset emails |
 
 ## Development
 
@@ -355,6 +363,7 @@ Logs: `docker compose logs -f datatalk-backend datatalk-mcp-server`. Rejected pl
 
 - [Installation, development, deployment, testing and troubleshooting](docs/OPERATIONS.md)
 - [Application, adapter, authentication and query architecture](docs/ARCHITECTURE.md)
+- [Accounts, workspaces and authentication](docs/AUTHENTICATION.md)
 - [Workspace user guide and REST API](docs/API_AND_WORKSPACE.md)
 - [MCP tools and Universal Query Language](docs/MCP_AND_UQL.md)
 - [Implementation status and release criteria](docs/IMPLEMENTATION_PLAN.md)

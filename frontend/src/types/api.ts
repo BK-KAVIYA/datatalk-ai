@@ -3,7 +3,36 @@ export interface User {
   workspaceId: string
   email: string
   displayName: string
-  role: 'ADMIN' | 'ANALYST' | 'VIEWER'
+  /** Role inside the current workspace. */
+  role: 'OWNER' | 'ADMIN' | 'ANALYST' | 'VIEWER'
+  /** Instance-wide role; independent of any workspace's data. */
+  platformRole: 'SUPER_ADMIN' | 'USER'
+  onboarded: boolean
+  hasPassword: boolean
+  google: boolean
+}
+
+export const isWorkspaceAdmin = (user?: User | null) => user?.role === 'OWNER' || user?.role === 'ADMIN'
+export const isPlatformAdmin = (user?: User | null) => user?.platformRole === 'SUPER_ADMIN'
+
+export interface AuthProviders {
+  setupRequired: boolean
+  registration: boolean
+  google: boolean
+  emailVerification: boolean
+  passwordReset: boolean
+  demo: boolean
+}
+
+export interface LoginSession {
+  id: string
+  userAgent?: string
+  ipAddress?: string
+  createdAt: string
+  lastUsedAt: string
+  expiresAt: string
+  remembered: boolean
+  current: boolean
 }
 
 export interface Session {
@@ -38,6 +67,7 @@ export interface Connection extends Omit<ConnectionInput, 'password' | 'uri' | '
   id: string
   configured: boolean
   uriConfigured?: boolean
+  demo?: boolean
   createdAt: string
   updatedAt: string
   lastSchemaRefresh?: string

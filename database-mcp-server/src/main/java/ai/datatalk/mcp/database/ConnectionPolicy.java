@@ -76,11 +76,22 @@ class ConnectionPolicy {
         } catch (IllegalArgumentException error) {
             throw new DatabaseFailure("INVALID_CONNECTION", "Specify a valid database hostname.");
         }
+        if (!hosts.contains(host) && isLoopback(host)) {
+            // Inside a container, loopback is the container itself; approving it could never reach the user's database.
+            throw new DatabaseFailure("DATABASE_HOST_LOOPBACK", "'" + host + "' refers to the DataTalk server itself, "
+                    + "not your computer. For a database running on the same machine as DataTalk, use the host "
+                    + "'host.docker.internal' (and, for a MongoDB replica set, 'directConnection=true' instead of 'replicaSet').");
+        }
         if (!hosts.contains(host)) {
             // Only administrators reach connection tests, and the host is the value they just entered.
             throw new DatabaseFailure("DATABASE_HOST_FORBIDDEN", "The host '" + host + "' is not approved. "
                     + "Add it to DATABASE_ALLOWED_HOSTS in .env and restart the database MCP service.");
         }
+    }
+
+    private static boolean isLoopback(String host) {
+        return host.equals("localhost") || host.endsWith(".localhost") || host.startsWith("127.")
+                || host.equals("::1") || host.equals("[::1]") || host.equals("0.0.0.0");
     }
 
     private static String normalize(String value) {

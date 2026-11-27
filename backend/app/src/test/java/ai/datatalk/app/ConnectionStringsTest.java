@@ -80,6 +80,31 @@ class ConnectionStringsTest {
             .hasMessageContaining("differs");
     }
 
+    @Test
+    void rewritesLoopbackHostsToTheDockerHostAndDropsTheReplicaSet() {
+        var local = ConnectionService.forLocalHost(ConnectionService.resolve(input(null,
+            "mongodb://127.0.0.1:27017/local_corewatch?replicaSet=rs0&serverSelectionTimeoutMS=5000&connectTimeoutMS=5000",
+            null, null)), "host.docker.internal");
+        assertThat(local.host()).isEqualTo("host.docker.internal");
+        assertThat(local.port()).isEqualTo(27017);
+        assertThat(local.database()).isEqualTo("local_corewatch");
+        assertThat(local.replicaSet()).isNull();
+
+        var mysql = ConnectionService.forLocalHost(ConnectionService.resolve(input(null, "mysql://reader@localhost:3306/sales",
+            null, "pw")), "host.docker.internal");
+        assertThat(mysql.host()).isEqualTo("host.docker.internal");
+    }
+
+    @Test
+    void leavesRemoteHostsAndUnconfiguredInstancesAlone() {
+        var remote = ConnectionService.resolve(input(null, "mongodb://db.example.com:27017/sales?replicaSet=rs0", null, null));
+        assertThat(ConnectionService.forLocalHost(remote, "host.docker.internal")).isSameAs(remote);
+        var loopback = ConnectionService.resolve(input(null, "mongodb://127.0.0.1:27017/sales", null, null));
+        assertThat(ConnectionService.forLocalHost(loopback, null).host()).isEqualTo("127.0.0.1");
+        var lookalike = ConnectionService.resolve(input(null, "mongodb://127.0.0.1.evil.example:27017/sales", null, null));
+        assertThat(ConnectionService.forLocalHost(lookalike, "host.docker.internal")).isSameAs(lookalike);
+    }
+
     private static ConnectionInput input(DatabaseType type, String connectionString, String database, String password) {
         return new ConnectionInput(null, "Sales", type, connectionString, null, null, database, null, password, null,
             null, null, null, null, null, null, null, null, null);
