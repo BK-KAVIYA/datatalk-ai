@@ -57,7 +57,7 @@ class SecurityConfig {
                     writeError(response, mapper, 403, "FORBIDDEN", "You do not have access to this resource.")))
             .authorizeHttpRequests(routes -> routes
                 .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC, jakarta.servlet.DispatcherType.ERROR).permitAll()
-                .requestMatchers(HttpMethod.GET, "/api/v1/auth/setup", "/actuator/health", "/actuator/health/**",
+                .requestMatchers(HttpMethod.GET, "/api/v1/auth/setup", "/api/v1/auth/options", "/actuator/health", "/actuator/health/**",
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/refresh",
                     "/api/v1/auth/logout").permitAll()

@@ -11,7 +11,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
@@ -37,17 +36,27 @@ class AuthController {
     private final AuthService auth;
     private final WorkspaceStore store;
     private final boolean secureCookie;
-    private final Map<String, Attempts> attempts = new ConcurrentHashMap<>();
+    private final RateLimiter limiter;
+    private final PublicSettings settings;
 
-    AuthController(AuthService auth, WorkspaceStore store, @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
+    AuthController(AuthService auth, WorkspaceStore store, RateLimiter limiter, PublicSettings settings,
+                   @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
         this.auth = auth;
         this.store = store;
+        this.limiter = limiter;
+        this.settings = settings;
         this.secureCookie = secureCookie;
     }
 
     @GetMapping("/auth/setup")
     Map<String, Boolean> status() {
         return Map.of("required", auth.setupRequired());
+    }
+
+    @GetMapping("/auth/options")
+    AuthOptions options() {
+        return new AuthOptions(settings.publicMode(), settings.publicMode() && settings.turnstileConfigured(),
+            settings.providers().stream().sorted().toList(), settings.turnstileSiteKey());
     }
 
     @PostMapping(path = "/auth/setup", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -127,23 +136,7 @@ class AuthController {
 
     private void allowAuthentication(HttpServletRequest request) {
         requireSameSite(request);
-        long minute = System.currentTimeMillis() / 60_000;
-        if (attempts.size() >= 10_000) {
-            attempts.entrySet().removeIf(entry -> entry.getValue().minute() != minute);
-        }
-        String address = request.getRemoteAddr();
-        if (attempts.size() >= 10_000 && !attempts.containsKey(address)) {
-            throw throttle();
-        }
-        Attempts current = attempts.compute(address, (key, previous) -> previous == null || previous.minute() != minute
-            ? new Attempts(minute, 1) : new Attempts(minute, previous.count() + 1));
-        if (current.count() > 30) {
-            throw throttle();
-        }
-    }
-
-    private static ApiException throttle() {
-        return new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many sign-in attempts. Try again shortly.");
+        limiter.check("auth", request.getRemoteAddr(), 30, Duration.ofMinutes(1));
     }
 
     private void requireSameSite(HttpServletRequest request) {
@@ -175,7 +168,7 @@ class AuthController {
         return Duration.ofNanos(System.nanoTime() - start).toMillis();
     }
 
-    private record Attempts(long minute, int count) {}
+    record AuthOptions(boolean publicSignup, boolean emailSignup, List<String> providers, String turnstileSiteKey) {}
     record LoginResponse(String accessToken, AuthenticatedUser user) {}
     record LoginInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password) {}
     record SetupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
