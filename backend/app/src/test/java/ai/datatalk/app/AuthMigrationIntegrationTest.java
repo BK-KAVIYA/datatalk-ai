@@ -101,6 +101,13 @@ class AuthMigrationIntegrationTest {
     }
 
     @Test
+    void adminEndpointsAre404InPrivateMode() throws Exception {
+        String token = adminToken();
+        assertThat(request("GET", "/admin/users", null, token).statusCode()).isEqualTo(404);
+        assertThat(request("PUT", "/admin/users/x/enabled", Map.of("enabled", false), token).statusCode()).isEqualTo(404);
+    }
+
+    @Test
     void signupIs404InPrivateMode() throws Exception {
         var response = request("POST", "/auth/signup", Map.of("email", "new@example.test",
             "password", "a-long-enough-password", "displayName", "New", "captchaToken", "x"), null);

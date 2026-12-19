@@ -36,13 +36,16 @@ import static org.mockito.Mockito.when;
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PublicModeIntegrationTest {
+    private static final String SETUP_TOKEN = randomSecret();
+    private static final String ADMIN_PASSWORD = "platform-admin-password";
+
     @Container
     static final MongoDBContainer metadata = new MongoDBContainer("mongo:8.0");
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry properties) {
         properties.add("spring.data.mongodb.uri", () -> metadata.getReplicaSetUrl("datatalk_public_test"));
-        properties.add("INITIAL_ADMIN_SETUP_TOKEN", PublicModeIntegrationTest::randomSecret);
+        properties.add("INITIAL_ADMIN_SETUP_TOKEN", () -> SETUP_TOKEN);
         properties.add("JWT_SECRET", PublicModeIntegrationTest::randomSecret);
         properties.add("CREDENTIAL_ENCRYPTION_KEY", PublicModeIntegrationTest::randomSecret);
         properties.add("PUBLIC_SIGNUP_ENABLED", () -> "true");
@@ -242,6 +245,103 @@ class PublicModeIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("gemma4:26b").doesNotContain("ollama.internal");
         assertThat(mapper.readTree(response.body()).get(0).path("baseUrl").isNull()).isTrue();
+    }
+
+    @Test
+    void adminListsUsersWithUsage() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String admin = platformAdminToken();
+        var signup = signup("usage-list@example.test", ip());
+        JsonNode user = mapper.readTree(signup.body()).path("user");
+        String id = user.path("id").asText();
+        String today = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString();
+        String earlier = java.time.LocalDate.now(java.time.ZoneOffset.UTC).withDayOfMonth(1).toString();
+        mongo.getCollection("usage").insertOne(new org.bson.Document("_id", id + ":" + today).append("userId", id)
+            .append("workspaceId", user.path("workspaceId").asText()).append("day", today).append("questions", 2));
+        if (!earlier.equals(today)) {
+            mongo.getCollection("usage").insertOne(new org.bson.Document("_id", id + ":" + earlier).append("userId", id)
+                .append("day", earlier).append("questions", 3));
+        }
+        mongo.getCollection("usage").insertOne(new org.bson.Document("_id", "global:" + today).append("day", today)
+            .append("questions", 99));
+        var response = authed("GET", "/admin/users?query=USAGE-LIST", null, admin);
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode list = mapper.readTree(response.body());
+        assertThat(list).hasSize(1);
+        JsonNode row = list.get(0);
+        assertThat(row.path("id").asText()).isEqualTo(id);
+        assertThat(row.path("email").asText()).isEqualTo("usage-list@example.test");
+        assertThat(row.path("providers").isArray()).isTrue();
+        assertThat(row.path("enabled").asBoolean()).isTrue();
+        assertThat(row.path("questionsToday").asInt()).isEqualTo(2);
+        assertThat(row.path("questionsThisMonth").asInt()).isEqualTo(earlier.equals(today) ? 2 : 5);
+        assertThat(row.has("createdAt")).isTrue();
+        assertThat(row.has("lastSeenAt")).isTrue();
+        assertThat(row.has("passwordHash")).isFalse();
+    }
+
+    @Test
+    void nonAdminGets403() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String token = mapper.readTree(signup("not-admin@example.test", ip()).body()).path("accessToken").asText();
+        assertThat(authed("GET", "/admin/users", null, token).statusCode()).isEqualTo(403);
+        assertThat(authed("PUT", "/admin/users/anyone/enabled", "{\"enabled\":false}", token).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void disablingRevokesRefreshAndAccess() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String admin = platformAdminToken();
+        var signup = signup("to-disable@example.test", ip());
+        JsonNode body = mapper.readTree(signup.body());
+        String id = body.path("user").path("id").asText();
+        String token = body.path("accessToken").asText();
+        String cookie = signup.headers().allValues("Set-Cookie").stream().filter(c -> c.startsWith("datatalk_refresh="))
+            .findFirst().orElseThrow().split(";")[0];
+        assertThat(refresh(cookie).statusCode()).isEqualTo(200);
+
+        var disabled = authed("PUT", "/admin/users/" + id + "/enabled", "{\"enabled\":false}", admin);
+        assertThat(disabled.statusCode()).isIn(200, 204);
+        assertThat(mongo.getCollection("refreshTokens").countDocuments(new org.bson.Document("userId", id))).isZero();
+        assertThat(refresh(cookie).statusCode()).isEqualTo(401);
+        assertThat(authed("GET", "/auth/me", null, token).statusCode()).isEqualTo(401);
+        assertThat(mongo.getCollection("auditLogs").countDocuments(new org.bson.Document("operation", "ACCOUNT_DISABLED"))).isPositive();
+    }
+
+    @Test
+    void adminCannotDisableSelf() throws Exception {
+        String admin = platformAdminToken();
+        String id = mapper.readTree(authed("GET", "/auth/me", null, admin).body()).path("id").asText();
+        assertThat(authed("PUT", "/admin/users/" + id + "/enabled", "{\"enabled\":false}", admin).statusCode()).isEqualTo(409);
+        assertThat(authed("GET", "/auth/me", null, admin).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void queryIsRegexSafe() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String admin = platformAdminToken();
+        signup("regex-one@example.test", ip());
+        var all = authed("GET", "/admin/users?query=.*", null, admin);
+        assertThat(all.statusCode()).isEqualTo(200);
+        assertThat(mapper.readTree(all.body())).isEmpty();
+        var literal = authed("GET", "/admin/users?query=regex-one", null, admin);
+        assertThat(mapper.readTree(literal.body())).hasSize(1);
+    }
+
+    private String platformAdminToken() throws Exception {
+        var setup = send("POST", "/auth/setup", mapper.writeValueAsString(java.util.Map.of("email", "platform@example.test",
+            "password", ADMIN_PASSWORD, "displayName", "Platform Admin", "setupToken", SETUP_TOKEN)), ip());
+        var response = setup.statusCode() == 201 ? setup : send("POST", "/auth/login", mapper.writeValueAsString(
+            java.util.Map.of("email", "platform@example.test", "password", ADMIN_PASSWORD)), ip());
+        assertThat(response.statusCode()).isIn(200, 201);
+        return mapper.readTree(response.body()).path("accessToken").asText();
+    }
+
+    private HttpResponse<String> refresh(String cookie) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/auth/refresh"))
+            .timeout(Duration.ofSeconds(12)).header("Accept", "application/json").header("Cookie", cookie)
+            .header("X-Forwarded-For", ip());
+        return client.send(builder.POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private record ChatSetup(String connectionId, String conversationId) {}
