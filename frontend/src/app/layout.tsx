@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, Bookmark, ChartNoAxesCombined, ChevronDown, ChevronUp, Database, FileText, FlaskConical, History, LayoutGrid, ListTree, LogOut, Menu, MessageCircle, Moon, Plus, ScrollText, Settings, Sun, BookOpen, Cpu, X } from 'lucide-react'
+import { AudioLines, Bookmark, ChartNoAxesCombined, ChevronDown, ChevronUp, Database, FileText, FlaskConical, History, LayoutGrid, ListTree, LogOut, Menu, MessageCircle, Moon, Plus, ScrollText, Settings, Sun, Users, BookOpen, Cpu, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Brand, Failure } from '@/components/common'
@@ -26,6 +26,7 @@ const groups = [
     { label: 'AI models', path: '/models', icon: Cpu },
     { label: 'Benchmarks', path: '/benchmarks', icon: FlaskConical, adminOnly: true },
     { label: 'Audit logs', path: '/audit', icon: ScrollText, adminOnly: true },
+    { label: 'Platform users', path: '/platform-users', icon: Users, platformOnly: true },
     { label: 'Settings', path: '/settings', icon: Settings },
   ] },
 ]
@@ -101,7 +102,7 @@ export default function Layout() {
         <nav className="sidebar-scroll">
           {groups.map((group) => <section className="nav-group" key={group.label} aria-label={group.label}>
             <h2>{group.label}</h2>
-            {group.entries.filter((entry) => !('adminOnly' in entry && entry.adminOnly) || session.user.role === 'ADMIN').map(({ label, path, icon: Icon }) =>
+            {group.entries.filter((entry) => (!('adminOnly' in entry && entry.adminOnly) || session.user.role === 'ADMIN') && (!('platformOnly' in entry && entry.platformOnly) || session.user.platformAdmin)).map(({ label, path, icon: Icon }) =>
               <NavLink key={path} to={path} end className={({ isActive }) => 'nav-item' + (isActive || (path === '/' && location.pathname.startsWith('/chat/')) ? ' nav-active' : '')}>
                 <Icon size={17} aria-hidden />{label}
               </NavLink>,

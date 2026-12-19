@@ -17,6 +17,7 @@ const ReportsPage = lazy(() => import('@/features/reports/reports-page'))
 const SchemaPage = lazy(() => import('@/features/schema-explorer/schema-page'))
 const GlossaryPage = lazy(() => import('@/features/semantic-layer/glossary-page'))
 const AuditPage = lazy(() => import('@/features/settings/settings-pages').then(({ AuditPage }) => ({ default: AuditPage })))
+const PlatformUsersPage = lazy(() => import('@/features/settings/platform-users'))
 const SettingsPage = lazy(() => import('@/features/settings/settings-pages').then(({ SettingsPage }) => ({ default: SettingsPage })))
 
 export function App() {
@@ -45,6 +46,7 @@ export function App() {
       <Route path="glossary" element={<Page><GlossaryPage /></Page>} />
       <Route path="benchmarks" element={admin ? <Page><BenchmarksPage /></Page> : <Navigate to="/" replace />} />
       <Route path="audit" element={admin ? <Page><AuditPage /></Page> : <Navigate to="/" replace />} />
+      <Route path="platform-users" element={session.user.platformAdmin ? <Page><PlatformUsersPage /></Page> : <Navigate to="/" replace />} />
       <Route path="settings" element={<Page><SettingsPage /></Page>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Route>

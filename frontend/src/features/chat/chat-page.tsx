@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, BarChart3, CalendarRange, Copy, Database, Layers, PanelRightClose, PanelRightOpen, Pencil, RotateCcw, Send, Sparkles, Square, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -9,7 +9,7 @@ import { useConnections, useConversation, useSchema } from '@/hooks/data'
 import { ApiError, api, apiResponse, json } from '@/services/api'
 import { readEvents } from '@/services/sse'
 import { useWorkspace } from '@/stores/workspace'
-import type { AnalyticsResult, Conversation, Message } from '@/types/api'
+import type { AnalyticsResult, Conversation, Me, Message } from '@/types/api'
 
 const prompts = [
   { icon: Database, title: 'Explore my database', question: 'Which entities are available in this database?' },
@@ -127,6 +127,8 @@ function AnalyticsChat({ id }: { id?: string }) {
     },
   })
 
+  const me = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Me>('/auth/me', { signal }) })
+
   async function ask(question: string) {
     const value = question.trim()
     if (!value || !database || active.current) return
@@ -195,6 +197,7 @@ function AnalyticsChat({ id }: { id?: string }) {
     } catch (exception) {
       if (!request.abort.signal.aborted) setError(exception)
     } finally {
+      void cache.invalidateQueries({ queryKey: ['me'] })
       if (active.current === request) {
         active.current = null
         setPending(null)
@@ -225,6 +228,7 @@ function AnalyticsChat({ id }: { id?: string }) {
           <Button size="sm" type="submit" disabled={rename.isPending}>Save</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>Cancel</Button>
         </form> : <h1>{conversation.data?.title || 'Analytics workspace'}</h1>}
         <div className="row-actions">
+          {me.data && me.data.usage.dailyLimit > 0 && <span className="muted usage-indicator">{me.data.usage.questionsToday} of {me.data.usage.dailyLimit} questions today</span>}
           {id && !renaming && !pending && <>
             <Button variant="ghost" size="icon" aria-label="Rename conversation" title="Rename conversation" onClick={() => { setTitle(conversation.data?.title ?? ''); setRenaming(true) }}><Pencil size={16} /></Button>
             <Button variant="ghost" size="icon" aria-label="Delete conversation" title="Delete conversation" onClick={() => setConfirmDelete(!confirmDelete)}><Trash2 size={16} /></Button>

@@ -25,14 +25,41 @@ const result = {
 
 const defaultOptions = { publicSignup: false, emailSignup: false, providers: [] as string[], turnstileSiteKey: null as string | null }
 
-async function workspace(page: Page, { signedIn = true, connections = [source], options = defaultOptions, signup }: { signedIn?: boolean; connections?: typeof source[]; options?: typeof defaultOptions; signup?: (route: Route) => Promise<void> } = {}) {
+interface WorkspaceOptions {
+  signedIn?: boolean; connections?: typeof source[]; options?: typeof defaultOptions; signup?: (route: Route) => Promise<void>
+  platformAdmin?: boolean; usage?: { questionsToday: number; dailyLimit: number }
+  identities?: { provider: string; email: string; linkedAt: string }[]; hasPassword?: boolean
+}
+
+async function workspace(page: Page, { signedIn = true, connections = [source], options = defaultOptions, signup, platformAdmin = false, usage = { questionsToday: 0, dailyLimit: 0 }, identities = [], hasPassword = true }: WorkspaceOptions = {}) {
   const available = [...connections]
+  const account = { ...session, user: { ...session.user, platformAdmin } }
+  const linked = [...identities]
+  const platformUsers = [{ id: 'user-9', email: 'other@example.com', displayName: 'Other Person', providers: ['github'], createdAt: timestamp, lastSeenAt: timestamp, enabled: true, questionsToday: 3, questionsThisMonth: 12 }]
   const members = [session.user]
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '')
     const method = route.request().method()
     const respond = (json: unknown) => route.fulfill({ json })
-    if (path === '/auth/refresh') return signedIn ? respond(session) : route.fulfill({ status: 401 })
+    if (path === '/auth/refresh') return signedIn ? respond(account) : route.fulfill({ status: 401 })
+    if (path === '/auth/me') return respond({ ...account.user, usage })
+    if (path === '/auth/identities' && method === 'GET') return respond({ identities: linked, hasPassword })
+    if (path.startsWith('/auth/identities/') && method === 'DELETE') {
+      if (!hasPassword && linked.length <= 1) return route.fulfill({ status: 409, json: { code: 'CONFLICT', message: 'Keep at least one way to sign in.' } })
+      linked.splice(linked.findIndex((item) => item.provider === path.split('/').pop()), 1)
+      return route.fulfill({ status: 204 })
+    }
+    if (path.startsWith('/auth/oauth2/link/') && method === 'POST') return respond({ url: '/oauth-start/' + path.split('/').pop() })
+    if (path === '/auth/account' && method === 'DELETE') {
+      expect(route.request().postDataJSON()).toEqual({ confirmEmail: session.user.email })
+      signedIn = false
+      return route.fulfill({ status: 204 })
+    }
+    if (path === '/admin/users' && method === 'GET') return respond(platformUsers)
+    if (path === '/admin/users/user-9/enabled' && method === 'PUT') {
+      platformUsers[0].enabled = route.request().postDataJSON().enabled
+      return respond({ id: 'user-9', enabled: platformUsers[0].enabled })
+    }
     if (path === '/auth/setup') return respond({ required: false })
     if (path === '/auth/options') return respond(options)
     if (path === '/auth/signup' && signup) return signup(route)
@@ -266,5 +293,115 @@ test.describe('public sign-up', () => {
     await page.getByRole('button', { name: 'Create account' }).click()
     await expect(page.getByRole('heading', { name: 'Talk to your data.' })).toBeVisible()
     expect(tokens).toEqual(['test-token-1', 'test-token-2'])
+  })
+})
+
+test.describe('public accounts', () => {
+  const publicOptions = { publicSignup: true, emailSignup: true, providers: ['github', 'google'], turnstileSiteKey: null }
+  const linkedGithub = { provider: 'github', email: 'analyst@example.com', linkedAt: timestamp }
+
+  async function ask(page: Page) {
+    await page.goto('/')
+    await page.getByLabel('Ask a question').fill(question)
+    await page.getByRole('button', { name: 'Send question' }).click()
+  }
+
+  test('usageIndicatorShowsCounts', async ({ page }) => {
+    await workspace(page, { usage: { questionsToday: 7, dailyLimit: 50 } })
+    await page.goto('/')
+    await expect(page.getByText('7 of 50 questions today')).toBeVisible()
+  })
+
+  test('usageIndicatorHiddenWhenUnlimited', async ({ page }) => {
+    await workspace(page)
+    await page.goto('/')
+    await expect(page.getByLabel('Ask a question')).toBeVisible()
+    await expect(page.getByText(/questions today/)).toHaveCount(0)
+  })
+
+  test('quotaExceededShowsMessage', async ({ page }) => {
+    await workspace(page, { usage: { questionsToday: 50, dailyLimit: 50 } })
+    const message = "You've used today's 50 questions. The limit resets at 00:00 UTC."
+    await page.route('**/chat/stream', (route) => route.fulfill({ status: 429, json: { code: 'QUOTA_EXCEEDED', message } }))
+    await ask(page)
+    await expect(page.getByRole('alert')).toHaveText(message)
+  })
+
+  test('requestInProgressShowsMessage', async ({ page }) => {
+    await workspace(page)
+    await page.route('**/chat/stream', (route) => route.fulfill({ status: 429, json: { code: 'REQUEST_IN_PROGRESS', message: 'You already have a question running.' } }))
+    await ask(page)
+    await expect(page.getByRole('alert')).toHaveText('You already have a question running.')
+  })
+
+  test('linkProviderNavigatesToStartUrl', async ({ page }) => {
+    await workspace(page, { options: publicOptions, identities: [linkedGithub] })
+    await page.route('**/oauth-start/google', (route) => route.fulfill({ contentType: 'text/html', body: '<p>provider start</p>' }))
+    await page.goto('/settings')
+    await expect(page.getByRole('button', { name: 'Unlink GitHub' })).toBeVisible()
+    await expect(page.getByText('Password', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Link Google' }).click()
+    await expect(page).toHaveURL(/\/oauth-start\/google$/)
+  })
+
+  test('unlinkShowsConflictMessage', async ({ page }) => {
+    await workspace(page, { options: publicOptions, identities: [linkedGithub], hasPassword: false })
+    await page.goto('/settings')
+    await page.getByRole('button', { name: 'Unlink GitHub' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Keep at least one way to sign in.')
+  })
+
+  test('unlinkRemovesProvider', async ({ page }) => {
+    await workspace(page, { options: publicOptions, identities: [linkedGithub] })
+    await page.goto('/settings?linked=github')
+    await expect(page.getByText('GitHub account linked.')).toBeVisible()
+    await page.getByRole('button', { name: 'Unlink GitHub' }).click()
+    await expect(page.getByRole('button', { name: 'Link GitHub' })).toBeVisible()
+  })
+
+  test('accountSectionsHiddenWithoutPublicSignup', async ({ page }) => {
+    await workspace(page)
+    await page.goto('/settings')
+    await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Sign-in methods' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Delete account' })).toHaveCount(0)
+  })
+
+  test('deleteAccountRequiresEmail', async ({ page }) => {
+    await workspace(page, { options: publicOptions })
+    await page.goto('/settings')
+    await page.getByRole('button', { name: 'Delete account' }).click()
+    const confirm = page.getByRole('button', { name: 'Permanently delete account' })
+    await expect(confirm).toBeDisabled()
+    await page.getByLabel('Type your email to confirm').fill('wrong@example.com')
+    await expect(confirm).toBeDisabled()
+    await page.getByLabel('Type your email to confirm').fill(session.user.email)
+    await confirm.click()
+    await expect(page.getByRole('heading', { name: /sign in|welcome|DataTalk/i }).first()).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0)
+  })
+
+  test('deleteAccountHiddenForPlatformAdmin', async ({ page }) => {
+    await workspace(page, { options: publicOptions, platformAdmin: true })
+    await page.goto('/settings')
+    await expect(page.getByRole('heading', { name: 'Sign-in methods' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Delete account' })).toHaveCount(0)
+  })
+
+  test('platformUsersHiddenForNonAdmins', async ({ page }) => {
+    await workspace(page)
+    await page.goto('/platform-users')
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('link', { name: 'Platform users' })).toHaveCount(0)
+  })
+
+  test('platformAdminCanDisableUser', async ({ page }) => {
+    await workspace(page, { platformAdmin: true })
+    await page.goto('/')
+    await page.getByRole('link', { name: 'Platform users' }).click()
+    await expect(page.getByRole('cell', { name: 'other@example.com' })).toBeVisible()
+    await expect(page.getByRole('cell', { name: '12' })).toBeVisible()
+    await page.getByRole('button', { name: 'Disable Other Person' }).click()
+    await expect(page.getByRole('button', { name: 'Enable Other Person' })).toBeVisible()
   })
 })

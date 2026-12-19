@@ -7,6 +7,27 @@ export interface User {
   platformAdmin: boolean
 }
 
+export interface Me extends User {
+  usage: { questionsToday: number; dailyLimit: number }
+}
+
+export interface Identities {
+  identities: { provider: string; email: string; linkedAt: string }[]
+  hasPassword: boolean
+}
+
+export interface PlatformUser {
+  id: string
+  email: string
+  displayName: string
+  providers: string[]
+  createdAt: string
+  lastSeenAt?: string
+  enabled: boolean
+  questionsToday: number
+  questionsThisMonth: number
+}
+
 export interface AuthOptions {
   publicSignup: boolean
   emailSignup: boolean
