@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,10 +22,15 @@ import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -37,8 +43,15 @@ class SecurityConfig {
     }
 
     @Bean
-    SecurityFilterChain apiSecurity(HttpSecurity http, AuthService auth, ObjectMapper mapper,
+    SecurityFilterChain apiSecurity(HttpSecurity http, AuthService auth, ObjectMapper mapper, PublicSettings settings,
+                                    ObjectProvider<ClientRegistrationRepository> registrations,
+                                    CookieAuthorizationRequestRepository authorizationRequests,
+                                    OAuthLoginHandlers oauthHandlers, RateLimiter limiter,
                                     @Value("${MCP_SERVICE_CREDENTIAL:}") String serviceCredential) throws Exception {
+        ClientRegistrationRepository clients = registrations.getIfAvailable();
+        if (clients != null) {
+            providerSignIn(http, clients, authorizationRequests, oauthHandlers, limiter);
+        }
         http
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             // Bearer requests carry no ambient credentials. AuthController checks browser origin for cookie operations.
@@ -57,15 +70,57 @@ class SecurityConfig {
                     writeError(response, mapper, 403, "FORBIDDEN", "You do not have access to this resource.")))
             .authorizeHttpRequests(routes -> routes
                 .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC, jakarta.servlet.DispatcherType.ERROR).permitAll()
-                .requestMatchers(HttpMethod.GET, "/api/v1/auth/setup", "/actuator/health", "/actuator/health/**",
+                .requestMatchers(HttpMethod.GET, "/api/v1/auth/setup", "/api/v1/auth/options", "/actuator/health", "/actuator/health/**",
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/refresh",
-                    "/api/v1/auth/logout").permitAll()
-                .requestMatchers("/actuator/prometheus").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/signup", "/api/v1/auth/login",
+                    "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
+                .requestMatchers("/actuator/prometheus").hasRole(settings.publicMode() ? "PLATFORM_ADMIN" : "ADMIN")
                 .requestMatchers("/api/v1/**").authenticated()
                 .anyRequest().denyAll())
             .addFilterBefore(new BearerFilter(auth, mapper, serviceCredential), AnonymousAuthenticationFilter.class);
         return http.build();
+    }
+
+    /** Provider sign-in, wired only when at least one provider has credentials. */
+    private static void providerSignIn(HttpSecurity http, ClientRegistrationRepository clients,
+                                       CookieAuthorizationRequestRepository authorizationRequests,
+                                       OAuthLoginHandlers handlers, RateLimiter limiter) throws Exception {
+        http
+            .oauth2Login(login -> login
+                .clientRegistrationRepository(clients)
+                // The frontend owns /login; naming it stops Spring generating a login page of its own.
+                .loginPage("/login")
+                .authorizationEndpoint(endpoint -> endpoint
+                    .baseUri(OAuthLoginHandlers.AUTHORIZATION_BASE)
+                    .authorizationRequestRepository(authorizationRequests))
+                .redirectionEndpoint(endpoint -> endpoint.baseUri(OAuthLoginHandlers.CALLBACK_BASE))
+                .userInfoEndpoint(userInfo -> userInfo.userService(GitHubEmails.userService()))
+                // The provider access token is not needed after sign-in, so it is never kept.
+                .authorizedClientRepository(new DiscardingAuthorizedClients())
+                .successHandler(handlers)
+                .failureHandler(handlers))
+            .authorizeHttpRequests(routes -> routes
+                .requestMatchers(HttpMethod.GET, "/api/v1/auth/oauth2/**").permitAll())
+            .addFilterBefore(OAuthLoginHandlers.startRateLimit(limiter), OAuth2AuthorizationRequestRedirectFilter.class);
+    }
+
+    /** Sign-in uses the provider's token once to read the profile; nothing is stored afterwards. */
+    private static final class DiscardingAuthorizedClients implements OAuth2AuthorizedClientRepository {
+        @Override
+        public <T extends OAuth2AuthorizedClient> T loadAuthorizedClient(String registrationId, Authentication principal,
+                                                                         HttpServletRequest request) {
+            return null;
+        }
+
+        @Override
+        public void saveAuthorizedClient(OAuth2AuthorizedClient client, Authentication principal,
+                                         HttpServletRequest request, HttpServletResponse response) {
+        }
+
+        @Override
+        public void removeAuthorizedClient(String registrationId, Authentication principal,
+                                           HttpServletRequest request, HttpServletResponse response) {
+        }
     }
 
     private static void writeError(HttpServletResponse response, ObjectMapper mapper, int status, String code, String message)
@@ -99,7 +154,7 @@ class SecurityConfig {
                 if (isMetricsService(request, token)) {
                     var context = SecurityContextHolder.createEmptyContext();
                     context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated("metrics-scraper", null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ROLE_PLATFORM_ADMIN"))));
                     SecurityContextHolder.setContext(context);
                     chain.doFilter(request, response);
                     return;
@@ -113,8 +168,12 @@ class SecurityConfig {
                 }
                 if (actor != null) {
                     var context = SecurityContextHolder.createEmptyContext();
-                    context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(actor, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_" + actor.role()))));
+                    var authorities = new java.util.ArrayList<SimpleGrantedAuthority>();
+                    authorities.add(new SimpleGrantedAuthority("ROLE_" + actor.role()));
+                    if (actor.platformAdmin()) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_PLATFORM_ADMIN"));
+                    }
+                    context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(actor, null, authorities));
                     SecurityContextHolder.setContext(context);
                 }
             }

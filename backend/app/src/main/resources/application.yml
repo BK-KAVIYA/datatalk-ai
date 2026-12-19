@@ -4,8 +4,12 @@ server:
     include-message: never
     include-stacktrace: never
     include-binding-errors: never
+  forward-headers-strategy: native
   tomcat:
     max-http-form-post-size: 256KB
+    remoteip:
+      internal-proxies: ${TRUSTED_PROXIES_REGEX:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}|127\.0\.0\.1}
+      remote-ip-header: x-forwarded-for
 spring:
   application:
     name: datatalk-backend

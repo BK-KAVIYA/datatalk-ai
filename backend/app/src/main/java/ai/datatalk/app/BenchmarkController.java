@@ -51,11 +51,13 @@ class BenchmarkController {
     private final ConnectionService connections;
     private final WorkspaceStore workspace;
     private final MongoTemplate mongo;
+    private final UsageService usage;
     private final Semaphore runner = new Semaphore(1);
     private final java.util.concurrent.ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     BenchmarkController(AnalyticsService analytics, ConnectionService connections, WorkspaceStore workspace,
-                        MongoTemplate mongo) {
+                        MongoTemplate mongo, UsageService usage) {
+        this.usage = usage;
         this.analytics = analytics;
         this.connections = connections;
         this.workspace = workspace;
@@ -77,21 +79,30 @@ class BenchmarkController {
         if (!runner.tryAcquire()) {
             throw ApiException.conflict("A benchmark is already running.");
         }
-        String model = input.model() == null || input.model().isBlank() ? analytics.defaultModel() : input.model();
-        var run = new BenchmarkRun(UUID.randomUUID().toString(), actor.workspaceId(), input.connectionId(), model,
-            DATASET_VERSION, "RUNNING", Instant.now(), null, FIXTURES.size(), 0, 0,
-            System.getProperty("java.version") + " / " + System.getProperty("os.arch"), List.of());
+        UsageService.Permit permit = null;
         try {
-            mongo.insert(run, COLLECTION);
-            executor.submit(() -> execute(actor, run));
-            return run;
+            permit = usage.acquire(actor, FIXTURES.size());
+            return begin(actor, input, permit);
         } catch (RuntimeException failure) {
+            if (permit != null) {
+                permit.close();
+            }
             runner.release();
             throw failure;
         }
     }
 
-    private void execute(AuthenticatedUser actor, BenchmarkRun run) {
+    private BenchmarkRun begin(AuthenticatedUser actor, BenchmarkInput input, UsageService.Permit permit) {
+        String model = input.model() == null || input.model().isBlank() ? analytics.defaultModel() : input.model();
+        var run = new BenchmarkRun(UUID.randomUUID().toString(), actor.workspaceId(), input.connectionId(), model,
+            DATASET_VERSION, "RUNNING", Instant.now(), null, FIXTURES.size(), 0, 0,
+            System.getProperty("java.version") + " / " + System.getProperty("os.arch"), List.of());
+        mongo.insert(run, COLLECTION);
+        executor.submit(() -> execute(actor, run, permit));
+        return run;
+    }
+
+    private void execute(AuthenticatedUser actor, BenchmarkRun run, UsageService.Permit permit) {
         long started = System.nanoTime();
         var cases = new ArrayList<BenchmarkCase>();
         String status = "FAILED";
@@ -116,6 +127,7 @@ class BenchmarkController {
                 workspace.audit(actor, "MODEL_BENCHMARK", run.connectionId(), status.equals("COMPLETED"), elapsed(started));
             } finally {
                 runner.release();
+                permit.close();
             }
         }
     }

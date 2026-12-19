@@ -437,3 +437,9 @@ th .small-tag { margin-left: .5rem; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; margin-top: 1.25rem; padding: .25rem; border: 1px solid var(--border, currentColor); border-radius: .6rem; }
+.auth-tabs button { padding: .5rem; border: 0; border-radius: .45rem; background: transparent; color: var(--muted); font: inherit; font-weight: 650; cursor: pointer; }
+.auth-tabs button[aria-selected="true"] { background: var(--surface-2, rgba(127, 127, 127, .15)); color: inherit; }
+.auth-providers { display: grid; gap: .6rem; margin-top: 1rem; }
+.turnstile { min-height: 0; }

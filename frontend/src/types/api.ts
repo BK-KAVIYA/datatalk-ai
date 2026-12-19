@@ -4,6 +4,14 @@ export interface User {
   email: string
   displayName: string
   role: 'ADMIN' | 'ANALYST' | 'VIEWER'
+  platformAdmin: boolean
+}
+
+export interface AuthOptions {
+  publicSignup: boolean
+  emailSignup: boolean
+  providers: ('google' | 'github')[]
+  turnstileSiteKey: string | null
 }
 
 export interface Session {

@@ -11,7 +11,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
@@ -22,6 +21,7 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,14 +34,26 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 class AuthController {
     private static final String REFRESH_COOKIE = "datatalk_refresh";
+    static final String LINK_COOKIE = "datatalk_link";
     private final AuthService auth;
     private final WorkspaceStore store;
     private final boolean secureCookie;
-    private final Map<String, Attempts> attempts = new ConcurrentHashMap<>();
+    private final RateLimiter limiter;
+    private final PublicSettings settings;
+    private final TurnstileVerifier turnstile;
+    private final UsageService usage;
+    private final AccountDeletion deletion;
 
-    AuthController(AuthService auth, WorkspaceStore store, @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
+    AuthController(AuthService auth, WorkspaceStore store, RateLimiter limiter, PublicSettings settings,
+                   TurnstileVerifier turnstile, UsageService usage, AccountDeletion deletion,
+                   @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
         this.auth = auth;
         this.store = store;
+        this.limiter = limiter;
+        this.settings = settings;
+        this.turnstile = turnstile;
+        this.usage = usage;
+        this.deletion = deletion;
         this.secureCookie = secureCookie;
     }
 
@@ -50,11 +62,34 @@ class AuthController {
         return Map.of("required", auth.setupRequired());
     }
 
+    @GetMapping("/auth/options")
+    AuthOptions options() {
+        return new AuthOptions(settings.publicMode(), settings.publicMode() && settings.turnstileConfigured(),
+            settings.providers().stream().sorted().toList(), settings.turnstileSiteKey());
+    }
+
     @PostMapping(path = "/auth/setup", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<LoginResponse> setup(@Valid @RequestBody SetupInput input, HttpServletRequest request) {
         allowAuthentication(request);
         var session = auth.setup(input.email(), input.password(), input.displayName(), input.setupToken());
         store.audit(session.user(), "ADMIN_SETUP", null, true, 0);
+        return loginResponse(session, HttpStatus.CREATED);
+    }
+
+    @PostMapping(path = "/auth/signup", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<LoginResponse> signup(@Valid @RequestBody SignupInput input, HttpServletRequest request) {
+        if (!settings.publicMode() || !settings.turnstileConfigured()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SIGNUP_DISABLED", "Sign-up is not available.");
+        }
+        requireSameSite(request);
+        limiter.check("signup", request.getRemoteAddr(), 5, Duration.ofHours(1));
+        if (!turnstile.verify(input.captchaToken(), request.getRemoteAddr())) {
+            throw ApiException.badRequest("CAPTCHA_FAILED", "Verification failed. Please try again.");
+        }
+        String hash = auth.hashPassword(input.password());
+        var account = auth.createAccount(input.email(), hash, input.displayName(), null);
+        var session = auth.openSession(account);
+        store.audit(session.user(), "SIGNUP_EMAIL", null, true, 0);
         return loginResponse(session, HttpStatus.CREATED);
     }
 
@@ -88,8 +123,59 @@ class AuthController {
     }
 
     @GetMapping("/auth/me")
-    ResponseEntity<AuthenticatedUser> currentUser(@AuthenticationPrincipal AuthenticatedUser actor) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(actor);
+    ResponseEntity<CurrentUser> currentUser(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CurrentUser(actor.id(),
+            actor.workspaceId(), actor.email(), actor.displayName(), actor.role(), actor.platformAdmin(),
+            usage.today(actor)));
+    }
+
+    /**
+     * Starts linking a provider to the signed-in account: the single-use ticket goes on this browser as the
+     * {@code datatalk_link} cookie (never in a URL), and the app then navigates to the returned start URL.
+     */
+    @PostMapping("/auth/oauth2/link/{provider}")
+    ResponseEntity<LinkStart> startLink(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable String provider,
+                                        HttpServletRequest request) {
+        if (!settings.providers().contains(provider)) {
+            throw ApiException.notFound("This sign-in method is not available.");
+        }
+        requireSameSite(request);
+        String ticket = auth.createLinkTicket(actor.id(), provider);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.SET_COOKIE, linkCookie(ticket, AuthService.LINK_TICKET_LIFETIME, secureCookie).toString())
+            .body(new LinkStart(OAuthLoginHandlers.AUTHORIZATION_BASE + "/" + provider));
+    }
+
+    @GetMapping("/auth/identities")
+    ResponseEntity<AuthService.SignInMethods> identities(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(auth.signInMethods(actor.id()));
+    }
+
+    @DeleteMapping("/auth/identities/{provider}")
+    ResponseEntity<Void> unlink(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable String provider) {
+        auth.unlinkIdentity(actor.id(), provider);
+        store.audit(actor, "IDENTITY_UNLINKED", null, true, 0);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/auth/account")
+    ResponseEntity<Void> deleteAccount(@AuthenticationPrincipal AuthenticatedUser actor,
+                                       @RequestBody(required = false) DeleteAccountInput input, HttpServletRequest request) {
+        if (!settings.publicMode()) {
+            throw ApiException.notFound("Not found.");
+        }
+        requireSameSite(request);
+        deletion.requireDeletable(actor);
+        String confirm = input == null || input.confirmEmail() == null ? "" : input.confirmEmail();
+        if (confirm.isBlank()) {
+            throw ApiException.badRequest("VALIDATION_FAILED", "Confirm your email address to delete the account.");
+        }
+        if (!AuthService.normalizeEmail(confirm).equals(AuthService.normalizeEmail(actor.email()))) {
+            throw ApiException.badRequest("CONFIRMATION_MISMATCH", "The email address does not match this account.");
+        }
+        deletion.delete(actor);
+        store.audit(actor, "ACCOUNT_DELETED", null, true, 0);
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO).toString()).build();
     }
 
     @GetMapping("/workspace/users")
@@ -121,29 +207,24 @@ class AuthController {
     }
 
     private ResponseCookie cookie(String value, Duration duration) {
+        return refreshCookie(value, duration, secureCookie);
+    }
+
+    /** The refresh cookie, shared with the provider sign-in handler so both set it identically. */
+    static ResponseCookie refreshCookie(String value, Duration duration, boolean secure) {
         return ResponseCookie.from(REFRESH_COOKIE, value)
-            .path("/api/v1/auth").httpOnly(true).secure(secureCookie).sameSite("Strict").maxAge(duration).build();
+            .path("/api/v1/auth").httpOnly(true).secure(secure).sameSite("Strict").maxAge(duration).build();
+    }
+
+    /** The link-ticket cookie, shared with the provider sign-in handler, which clears it on every callback. */
+    static ResponseCookie linkCookie(String value, Duration duration, boolean secure) {
+        return ResponseCookie.from(LINK_COOKIE, value)
+            .path("/api/v1/auth/oauth2").httpOnly(true).secure(secure).sameSite("Lax").maxAge(duration).build();
     }
 
     private void allowAuthentication(HttpServletRequest request) {
         requireSameSite(request);
-        long minute = System.currentTimeMillis() / 60_000;
-        if (attempts.size() >= 10_000) {
-            attempts.entrySet().removeIf(entry -> entry.getValue().minute() != minute);
-        }
-        String address = request.getRemoteAddr();
-        if (attempts.size() >= 10_000 && !attempts.containsKey(address)) {
-            throw throttle();
-        }
-        Attempts current = attempts.compute(address, (key, previous) -> previous == null || previous.minute() != minute
-            ? new Attempts(minute, 1) : new Attempts(minute, previous.count() + 1));
-        if (current.count() > 30) {
-            throw throttle();
-        }
-    }
-
-    private static ApiException throttle() {
-        return new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many sign-in attempts. Try again shortly.");
+        limiter.check("auth", request.getRemoteAddr(), 30, Duration.ofMinutes(1));
     }
 
     private void requireSameSite(HttpServletRequest request) {
@@ -175,12 +256,19 @@ class AuthController {
         return Duration.ofNanos(System.nanoTime() - start).toMillis();
     }
 
-    private record Attempts(long minute, int count) {}
+    record CurrentUser(String id, String workspaceId, String email, String displayName, String role,
+                       boolean platformAdmin, UsageService.Usage usage) {}
+
+    record AuthOptions(boolean publicSignup, boolean emailSignup, List<String> providers, String turnstileSiteKey) {}
+    record LinkStart(String url) {}
     record LoginResponse(String accessToken, AuthenticatedUser user) {}
+    record SignupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
+                       @NotBlank @Size(min = 1, max = 80) String displayName, @Size(max = 4096) String captchaToken) {}
     record LoginInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password) {}
     record SetupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
                       @NotBlank @Size(max = 120) String displayName, @NotBlank @Size(max = 512) String setupToken) {}
     record MemberInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
                        @NotBlank @Size(max = 120) String displayName, @NotNull AuthService.Role role) {}
+    record DeleteAccountInput(String confirmEmail) {}
     record RoleInput(@NotNull AuthService.Role role) {}
 }
