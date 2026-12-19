@@ -328,6 +328,99 @@ class PublicModeIntegrationTest {
         assertThat(mapper.readTree(literal.body())).hasSize(1);
     }
 
+    private static final java.util.List<String> WORKSPACE_COLLECTIONS = java.util.List.of("connections", "conversations",
+        "queryExecutions", "savedQueries", "dashboards", "reports", "businessGlossary", "businessMetrics",
+        "database_relationships", "benchmarkRuns", "usage");
+
+    private void seedWorkspace(JsonNode user) {
+        String workspaceId = user.path("workspaceId").asText();
+        String userId = user.path("id").asText();
+        for (String collection : WORKSPACE_COLLECTIONS) {
+            mongo.getCollection(collection).insertOne(new org.bson.Document("_id", collection + ":" + workspaceId)
+                .append("workspaceId", workspaceId).append("userId", userId));
+        }
+        mongo.getCollection("linkTickets").insertOne(new org.bson.Document("_id", "ticket:" + userId).append("userId", userId));
+        mongo.getCollection("auditLogs").insertOne(new org.bson.Document("_id", "audit:" + workspaceId)
+            .append("workspaceId", workspaceId).append("userId", userId).append("operation", "SEEDED"));
+    }
+
+    private long countWorkspace(String collection, String workspaceId) {
+        return mongo.getCollection(collection).countDocuments(new org.bson.Document("workspaceId", workspaceId));
+    }
+
+    @Test
+    void deletionRemovesAllWorkspaceDataButKeepsAudit() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var signup = signup("delete-me@example.test", ip());
+        JsonNode user = mapper.readTree(signup.body()).path("user");
+        String token = mapper.readTree(signup.body()).path("accessToken").asText();
+        String id = user.path("id").asText();
+        String workspaceId = user.path("workspaceId").asText();
+        seedWorkspace(user);
+        assertThat(authed("POST", "/connections", "{\"name\":\"A db\",\"type\":\"MYSQL\",\"host\":\"fixture.invalid\","
+            + "\"database\":\"sales\",\"username\":\"reader\",\"password\":\"pw\"}", token).statusCode()).isEqualTo(201);
+        assertThat(countWorkspace("connections", workspaceId)).isEqualTo(2);
+
+        var response = authed("DELETE", "/auth/account", "{\"confirmEmail\":\" Delete-Me@Example.test \"}", token);
+        assertThat(response.statusCode()).isEqualTo(204);
+        assertThat(response.headers().allValues("Set-Cookie")).anyMatch(c -> c.startsWith("datatalk_refresh=;") && c.contains("Max-Age=0"));
+        for (String collection : WORKSPACE_COLLECTIONS) {
+            assertThat(countWorkspace(collection, workspaceId)).as(collection).isZero();
+        }
+        assertThat(mongo.getCollection("refreshTokens").countDocuments(new org.bson.Document("userId", id))).isZero();
+        assertThat(mongo.getCollection("linkTickets").countDocuments(new org.bson.Document("userId", id))).isZero();
+        assertThat(mongo.getCollection("workspaces").countDocuments(new org.bson.Document("_id", workspaceId))).isZero();
+        assertThat(mongo.getCollection("users").countDocuments(new org.bson.Document("_id", id))).isZero();
+        assertThat(mongo.getCollection("auditLogs").countDocuments(new org.bson.Document("_id", "audit:" + workspaceId))).isEqualTo(1);
+        assertThat(mongo.getCollection("auditLogs").countDocuments(
+            new org.bson.Document("operation", "ACCOUNT_DELETED").append("userId", id))).isEqualTo(1);
+        assertThat(authed("GET", "/auth/me", null, token).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void wrongConfirmationRejected() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var signup = signup("keep-me@example.test", ip());
+        String token = mapper.readTree(signup.body()).path("accessToken").asText();
+        String id = mapper.readTree(signup.body()).path("user").path("id").asText();
+        var wrong = authed("DELETE", "/auth/account", "{\"confirmEmail\":\"someone-else@example.test\"}", token);
+        assertThat(wrong.statusCode()).isEqualTo(400);
+        assertThat(mapper.readTree(wrong.body()).path("code").asText()).isEqualTo("CONFIRMATION_MISMATCH");
+        assertThat(authed("DELETE", "/auth/account", "{\"confirmEmail\":\"\"}", token).statusCode()).isEqualTo(400);
+        assertThat(authed("DELETE", "/auth/account", null, token).statusCode()).isEqualTo(400);
+        assertThat(mongo.getCollection("users").countDocuments(new org.bson.Document("_id", id))).isEqualTo(1);
+    }
+
+    @Test
+    void platformAdminCannotDelete() throws Exception {
+        String admin = platformAdminToken();
+        var response = authed("DELETE", "/auth/account", "{\"confirmEmail\":\"platform@example.test\"}", admin);
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(authed("GET", "/auth/me", null, admin).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void otherWorkspaceUntouched() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var first = signup("gone@example.test", ip());
+        var second = signup("stays@example.test", ip());
+        JsonNode stays = mapper.readTree(second.body()).path("user");
+        seedWorkspace(mapper.readTree(first.body()).path("user"));
+        seedWorkspace(stays);
+        String token = mapper.readTree(first.body()).path("accessToken").asText();
+        assertThat(authed("DELETE", "/auth/account", "{\"confirmEmail\":\"gone@example.test\"}", token).statusCode()).isEqualTo(204);
+        String workspaceId = stays.path("workspaceId").asText();
+        for (String collection : WORKSPACE_COLLECTIONS) {
+            assertThat(countWorkspace(collection, workspaceId)).as(collection).isEqualTo(1);
+        }
+        assertThat(mongo.getCollection("auditLogs").countDocuments(new org.bson.Document("_id", "audit:" + workspaceId))).isEqualTo(1);
+        assertThat(mongo.getCollection("linkTickets").countDocuments(new org.bson.Document("userId", stays.path("id").asText()))).isEqualTo(1);
+        assertThat(mongo.getCollection("workspaces").countDocuments(new org.bson.Document("_id", workspaceId))).isEqualTo(1);
+        assertThat(mongo.getCollection("users").countDocuments(new org.bson.Document("_id", stays.path("id").asText()))).isEqualTo(1);
+        String stayToken = mapper.readTree(second.body()).path("accessToken").asText();
+        assertThat(authed("GET", "/auth/me", null, stayToken).statusCode()).isEqualTo(200);
+    }
+
     private String platformAdminToken() throws Exception {
         var setup = send("POST", "/auth/setup", mapper.writeValueAsString(java.util.Map.of("email", "platform@example.test",
             "password", ADMIN_PASSWORD, "displayName", "Platform Admin", "setupToken", SETUP_TOKEN)), ip());

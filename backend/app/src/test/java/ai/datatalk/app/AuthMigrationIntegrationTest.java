@@ -115,6 +115,13 @@ class AuthMigrationIntegrationTest {
         assertThat(mapper.readTree(response.body()).path("code").asText()).isEqualTo("SIGNUP_DISABLED");
     }
 
+    @Test
+    void accountDeletionIs404InPrivateMode() throws Exception {
+        String token = adminToken();
+        assertThat(request("DELETE", "/auth/account", Map.of("confirmEmail", "admin@example.test"), token).statusCode()).isEqualTo(404);
+        assertThat(request("DELETE", "/auth/account", null, token).statusCode()).isEqualTo(404);
+    }
+
     private String adminToken() throws Exception {
         var setup = request("POST", "/auth/setup", Map.of("email", "admin@example.test", "password", ADMIN_PASSWORD,
             "displayName", "Fixture Administrator", "setupToken", SETUP_TOKEN), null);

@@ -42,9 +42,10 @@ class AuthController {
     private final PublicSettings settings;
     private final TurnstileVerifier turnstile;
     private final UsageService usage;
+    private final AccountDeletion deletion;
 
     AuthController(AuthService auth, WorkspaceStore store, RateLimiter limiter, PublicSettings settings,
-                   TurnstileVerifier turnstile, UsageService usage,
+                   TurnstileVerifier turnstile, UsageService usage, AccountDeletion deletion,
                    @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
         this.auth = auth;
         this.store = store;
@@ -52,6 +53,7 @@ class AuthController {
         this.settings = settings;
         this.turnstile = turnstile;
         this.usage = usage;
+        this.deletion = deletion;
         this.secureCookie = secureCookie;
     }
 
@@ -156,6 +158,26 @@ class AuthController {
         return ResponseEntity.noContent().build();
     }
 
+    @DeleteMapping("/auth/account")
+    ResponseEntity<Void> deleteAccount(@AuthenticationPrincipal AuthenticatedUser actor,
+                                       @RequestBody(required = false) DeleteAccountInput input, HttpServletRequest request) {
+        if (!settings.publicMode()) {
+            throw ApiException.notFound("Not found.");
+        }
+        requireSameSite(request);
+        deletion.requireDeletable(actor);
+        String confirm = input == null || input.confirmEmail() == null ? "" : input.confirmEmail();
+        if (confirm.isBlank()) {
+            throw ApiException.badRequest("VALIDATION_FAILED", "Confirm your email address to delete the account.");
+        }
+        if (!AuthService.normalizeEmail(confirm).equals(AuthService.normalizeEmail(actor.email()))) {
+            throw ApiException.badRequest("CONFIRMATION_MISMATCH", "The email address does not match this account.");
+        }
+        deletion.delete(actor);
+        store.audit(actor, "ACCOUNT_DELETED", null, true, 0);
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO).toString()).build();
+    }
+
     @GetMapping("/workspace/users")
     List<AuthenticatedUser> members(@AuthenticationPrincipal AuthenticatedUser actor) {
         return auth.members(actor);
@@ -247,5 +269,6 @@ class AuthController {
                       @NotBlank @Size(max = 120) String displayName, @NotBlank @Size(max = 512) String setupToken) {}
     record MemberInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
                        @NotBlank @Size(max = 120) String displayName, @NotNull AuthService.Role role) {}
+    record DeleteAccountInput(String confirmEmail) {}
     record RoleInput(@NotNull AuthService.Role role) {}
 }
