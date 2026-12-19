@@ -37,7 +37,7 @@ class SecurityConfig {
     }
 
     @Bean
-    SecurityFilterChain apiSecurity(HttpSecurity http, AuthService auth, ObjectMapper mapper,
+    SecurityFilterChain apiSecurity(HttpSecurity http, AuthService auth, ObjectMapper mapper, PublicSettings settings,
                                     @Value("${MCP_SERVICE_CREDENTIAL:}") String serviceCredential) throws Exception {
         http
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -61,7 +61,7 @@ class SecurityConfig {
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/refresh",
                     "/api/v1/auth/logout").permitAll()
-                .requestMatchers("/actuator/prometheus").hasRole("ADMIN")
+                .requestMatchers("/actuator/prometheus").hasRole(settings.publicMode() ? "PLATFORM_ADMIN" : "ADMIN")
                 .requestMatchers("/api/v1/**").authenticated()
                 .anyRequest().denyAll())
             .addFilterBefore(new BearerFilter(auth, mapper, serviceCredential), AnonymousAuthenticationFilter.class);
@@ -99,7 +99,7 @@ class SecurityConfig {
                 if (isMetricsService(request, token)) {
                     var context = SecurityContextHolder.createEmptyContext();
                     context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated("metrics-scraper", null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ROLE_PLATFORM_ADMIN"))));
                     SecurityContextHolder.setContext(context);
                     chain.doFilter(request, response);
                     return;
@@ -113,8 +113,12 @@ class SecurityConfig {
                 }
                 if (actor != null) {
                     var context = SecurityContextHolder.createEmptyContext();
-                    context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(actor, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_" + actor.role()))));
+                    var authorities = new java.util.ArrayList<SimpleGrantedAuthority>();
+                    authorities.add(new SimpleGrantedAuthority("ROLE_" + actor.role()));
+                    if (actor.platformAdmin()) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_PLATFORM_ADMIN"));
+                    }
+                    context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(actor, null, authorities));
                     SecurityContextHolder.setContext(context);
                 }
             }

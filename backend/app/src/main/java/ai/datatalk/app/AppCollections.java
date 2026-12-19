@@ -15,6 +15,9 @@ class AppCollections {
     ApplicationRunner ensureIndexes(MongoTemplate mongo) {
         return args -> {
             mongo.indexOps("users").createIndex(new Index("email", Direction.ASC).unique());
+            mongo.indexOps("users").createIndex(new Index("identities.provider", Direction.ASC)
+                .on("identities.subject", Direction.ASC).unique().sparse());
+            mongo.indexOps("workspaces").createIndex(new Index("ownerId", Direction.ASC));
             mongo.indexOps("refreshTokens").createIndex(new Index("tokenHash", Direction.ASC).unique());
             mongo.indexOps("refreshTokens").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
             mongo.indexOps("connections").createIndex(new Index("workspaceId", Direction.ASC).on("name", Direction.ASC));
@@ -42,5 +45,12 @@ class AppCollections {
             mongo.indexOps("businessMetrics").createIndex(new Index("workspaceId", Direction.ASC)
                 .on("name", Direction.ASC).unique());
         };
+    }
+
+    @Bean
+    ApplicationRunner markInitialPlatformAdmin(MongoTemplate mongo) {
+        return args -> mongo.updateFirst(org.springframework.data.mongodb.core.query.Query.query(
+                org.springframework.data.mongodb.core.query.Criteria.where("_id").is("initial-administrator")),
+            new org.springframework.data.mongodb.core.query.Update().set("platformAdmin", true), "users");
     }
 }

@@ -11,6 +11,7 @@ import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -70,6 +71,15 @@ class PublicModeIntegrationTest {
         }
         assertThat(send("POST", "/auth/login", login, "203.0.113.9").statusCode()).isEqualTo(429);
         assertThat(send("POST", "/auth/login", login, "203.0.113.10").statusCode()).isNotEqualTo(429);
+    }
+
+    @Test
+    @Disabled("enabled in Task 3")
+    void membersEndpointsRefusedForNonPlatformAdmins() throws Exception {
+        // Task 3: sign up a user by email (workspace ADMIN, not platform admin), then expect 403 on the
+        // members endpoints because public mode requires a platform administrator.
+        String token = null;
+        assertThat(token).isNotNull();
     }
 
     private HttpResponse<String> send(String method, String path, String json, String forwardedFor) throws Exception {

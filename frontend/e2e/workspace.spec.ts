@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 const timestamp = '2026-01-15T00:00:00Z'
 const session = {
   accessToken: 'test-session',
-  user: { id: 'user-1', workspaceId: 'workspace-1', email: 'analyst@example.com', displayName: 'Demo Analyst', role: 'ADMIN' },
+  user: { id: 'user-1', workspaceId: 'workspace-1', email: 'analyst@example.com', displayName: 'Demo Analyst', role: 'ADMIN', platformAdmin: false },
 }
 const source = {
   id: 'sales', name: 'Sales database', enabled: true, type: 'MYSQL', database: 'sales', host: 'demo-mysql',

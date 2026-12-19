@@ -4,6 +4,7 @@ export interface User {
   email: string
   displayName: string
   role: 'ADMIN' | 'ANALYST' | 'VIEWER'
+  platformAdmin: boolean
 }
 
 export interface Session {

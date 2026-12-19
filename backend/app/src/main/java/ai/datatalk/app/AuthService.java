@@ -36,10 +36,14 @@ class AuthService {
     private final AccessTokens tokens;
     private final String setupToken;
     private final String dummyPasswordHash;
+    private final Workspaces workspaces;
+    private final PublicSettings settings;
 
-    AuthService(MongoTemplate mongo, PasswordEncoder passwords, AccessTokens tokens,
-                @Value("${INITIAL_ADMIN_SETUP_TOKEN:}") String setupToken) {
+    AuthService(MongoTemplate mongo, PasswordEncoder passwords, AccessTokens tokens, Workspaces workspaces,
+                PublicSettings settings, @Value("${INITIAL_ADMIN_SETUP_TOKEN:}") String setupToken) {
         this.mongo = mongo;
+        this.workspaces = workspaces;
+        this.settings = settings;
         this.passwords = passwords;
         this.tokens = tokens;
         this.setupToken = setupToken;
@@ -62,17 +66,18 @@ class AuthService {
             throw ApiException.conflict("An administrator has already completed setup.");
         }
         var account = create(ADMIN_ID, DEFAULT_WORKSPACE, email, password, displayName, Role.ADMIN);
-        return open(account);
+        return openSession(account);
     }
 
     SessionResponse login(String email, String password) {
         Account account = mongo.findOne(query(where("email").is(normalizeEmail(email))), Account.class, USERS);
-        boolean matches = validPasswordSize(password)
-            && passwords.matches(password, account == null ? dummyPasswordHash : account.passwordHash());
+        String hash = account == null || account.passwordHash() == null ? dummyPasswordHash : account.passwordHash();
+        boolean matches = validPasswordSize(password) && passwords.matches(password, hash)
+            && account != null && account.passwordHash() != null;
         if (!matches || account == null || !account.enabled()) {
             throw ApiException.unauthorized("The email or password is incorrect.");
         }
-        return open(account);
+        return openSession(account);
     }
 
     AuthenticatedUser authenticate(String token) {
@@ -83,7 +88,15 @@ class AuthService {
             return null;
         }
         Account account = mongo.findById(claims.sub(), Account.class, USERS);
-        return account == null || !account.enabled() ? null : account.identity();
+        if (account == null || !account.enabled()) {
+            return null;
+        }
+        if (account.lastSeenAt() == null || account.lastSeenAt().isBefore(now.minus(Duration.ofHours(1)))) {
+            mongo.updateFirst(query(where("_id").is(account.id()).orOperator(where("lastSeenAt").exists(false),
+                where("lastSeenAt").is(null), where("lastSeenAt").lt(now.minus(Duration.ofHours(1))))),
+                new Update().set("lastSeenAt", now), USERS);
+        }
+        return account.identity();
     }
 
     SessionResponse refresh(String refreshToken) {
@@ -122,19 +135,19 @@ class AuthService {
     }
 
     List<AuthenticatedUser> members(AuthenticatedUser actor) {
-        actor.requireAdmin();
+        requireMemberManager(actor);
         return mongo.find(query(where("workspaceId").is(actor.workspaceId()))
             .with(Sort.by("displayName")).limit(100), Account.class, USERS)
             .stream().map(Account::identity).toList();
     }
 
     AuthenticatedUser addMember(AuthenticatedUser actor, String email, String password, String name, Role role) {
-        actor.requireAdmin();
+        requireMemberManager(actor);
         return create(UUID.randomUUID().toString(), actor.workspaceId(), email, password, name, role).identity();
     }
 
     AuthenticatedUser setRole(AuthenticatedUser actor, String id, Role role) {
-        actor.requireAdmin();
+        requireMemberManager(actor);
         if (ADMIN_ID.equals(id) || actor.id().equals(id)) {
             throw ApiException.forbidden("The primary administrator and your own account role are protected.");
         }
@@ -147,12 +160,46 @@ class AuthService {
         return updated.identity();
     }
 
+    private void requireMemberManager(AuthenticatedUser actor) {
+        if (settings.publicMode()) {
+            actor.requirePlatformAdmin();
+        } else {
+            actor.requireAdmin();
+        }
+    }
+
+    Account createAccount(String email, String passwordHash, String displayName, Account.Identity identity) {
+        if (passwordHash == null && identity == null) {
+            throw new IllegalArgumentException("An account needs a password hash or a provider identity.");
+        }
+        String id = UUID.randomUUID().toString();
+        String workspaceId = workspaces.createPersonal(id);
+        var account = new Account(id, workspaceId, normalizeEmail(email), displayName.strip(), passwordHash, Role.ADMIN,
+            true, Instant.now(), null, identity == null ? null : List.of(identity), null);
+        try {
+            return mongo.insert(account, USERS);
+        } catch (DuplicateKeyException error) {
+            mongo.remove(query(where("_id").is(workspaceId)), "workspaces");
+            throw ApiException.conflict("This account already exists.");
+        }
+    }
+
+    java.util.Optional<Account> findByIdentity(String provider, String subject) {
+        return java.util.Optional.ofNullable(mongo.findOne(query(where("identities").elemMatch(
+            where("provider").is(provider).and("subject").is(subject))), Account.class, USERS));
+    }
+
+    java.util.Optional<Account> findByEmail(String email) {
+        return java.util.Optional.ofNullable(mongo.findOne(query(where("email").is(normalizeEmail(email))),
+            Account.class, USERS));
+    }
+
     private Account create(String id, String workspaceId, String email, String password, String displayName, Role role) {
         if (!validPasswordSize(password) || password.length() < 12) {
             throw ApiException.badRequest("INVALID_PASSWORD", "Enter a password with at least 12 characters and at most 72 UTF-8 bytes.");
         }
         var account = new Account(id, workspaceId, normalizeEmail(email), displayName.strip(),
-            passwords.encode(password), role, true, Instant.now());
+            passwords.encode(password), role, true, Instant.now(), ADMIN_ID.equals(id) ? Boolean.TRUE : null, null, null);
         try {
             return mongo.insert(account, USERS);
         } catch (DuplicateKeyException error) {
@@ -160,7 +207,7 @@ class AuthService {
         }
     }
 
-    private SessionResponse open(Account account) {
+    SessionResponse openSession(Account account) {
         Instant now = Instant.now();
         String value = randomToken();
         Session session = mongo.insert(new Session(UUID.randomUUID().toString(), account.id(), tokenHash(value),
@@ -200,13 +247,6 @@ class AuthService {
     }
 
     public enum Role { ADMIN, ANALYST, VIEWER }
-
-    private record Account(@Id String id, String workspaceId, String email, String displayName,
-                           String passwordHash, Role role, boolean enabled, Instant createdAt) {
-        AuthenticatedUser identity() {
-            return new AuthenticatedUser(id, workspaceId, email, displayName, role.name());
-        }
-    }
 
     private record Session(@Id String id, String userId, String tokenHash, Instant expiresAt) {}
     record SessionResponse(String accessToken, String refreshToken, Duration cookieLifetime, AuthenticatedUser user) {}
