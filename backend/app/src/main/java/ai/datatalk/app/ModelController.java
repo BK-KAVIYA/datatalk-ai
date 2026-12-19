@@ -19,8 +19,12 @@ import java.util.concurrent.TimeUnit;
 class ModelController {
     private final OllamaProvider ollama;
     private final WorkspaceStore store;
+    private final UsageService usage;
+    private final PublicSettings settings;
 
-    ModelController(OllamaProvider ollama, WorkspaceStore store) {
+    ModelController(OllamaProvider ollama, WorkspaceStore store, UsageService usage, PublicSettings settings) {
+        this.usage = usage;
+        this.settings = settings;
         this.ollama = ollama;
         this.store = store;
     }
@@ -28,7 +32,7 @@ class ModelController {
     @GetMapping
     List<ModelView> models(@AuthenticationPrincipal AuthenticatedUser actor) {
         return available().stream().map(name -> new ModelView(id(name), name, true,
-            name.equals(ollama.defaultModel()), actor.role().equals("ADMIN") ? ollama.baseUrl() : null)).toList();
+            name.equals(ollama.defaultModel()), seesBaseUrl(actor) ? ollama.baseUrl() : null)).toList();
     }
 
     @PostMapping("/{id}/test")
@@ -40,7 +44,7 @@ class ModelController {
             .orElseThrow(() -> ApiException.notFound("The model is not configured."));
         long start = System.nanoTime();
         boolean success = false;
-        try {
+        try (var permit = usage.acquire(actor, 1)) {
             success = ollama.probe(name);
             return new ModelTest(success, success ? "Ollama returned a response." : "Ollama returned an empty response.",
                 elapsed(start));
@@ -49,6 +53,10 @@ class ModelController {
         } finally {
             store.audit(actor, "MODEL_TEST", null, success, elapsed(start));
         }
+    }
+
+    private boolean seesBaseUrl(AuthenticatedUser actor) {
+        return settings.publicMode() ? actor.platformAdmin() : actor.role().equals("ADMIN");
     }
 
     private List<String> available() {

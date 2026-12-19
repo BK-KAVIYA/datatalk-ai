@@ -39,15 +39,17 @@ class AuthController {
     private final RateLimiter limiter;
     private final PublicSettings settings;
     private final TurnstileVerifier turnstile;
+    private final UsageService usage;
 
     AuthController(AuthService auth, WorkspaceStore store, RateLimiter limiter, PublicSettings settings,
-                   TurnstileVerifier turnstile,
+                   TurnstileVerifier turnstile, UsageService usage,
                    @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
         this.auth = auth;
         this.store = store;
         this.limiter = limiter;
         this.settings = settings;
         this.turnstile = turnstile;
+        this.usage = usage;
         this.secureCookie = secureCookie;
     }
 
@@ -83,7 +85,7 @@ class AuthController {
         String hash = auth.hashPassword(input.password());
         var account = auth.createAccount(input.email(), hash, input.displayName(), null);
         var session = auth.openSession(account);
-        store.audit(session.user(), "SIGNUP", null, true, 0);
+        store.audit(session.user(), "SIGNUP_EMAIL", null, true, 0);
         return loginResponse(session, HttpStatus.CREATED);
     }
 
@@ -117,8 +119,10 @@ class AuthController {
     }
 
     @GetMapping("/auth/me")
-    ResponseEntity<AuthenticatedUser> currentUser(@AuthenticationPrincipal AuthenticatedUser actor) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(actor);
+    ResponseEntity<CurrentUser> currentUser(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new CurrentUser(actor.id(),
+            actor.workspaceId(), actor.email(), actor.displayName(), actor.role(), actor.platformAdmin(),
+            usage.today(actor)));
     }
 
     @GetMapping("/workspace/users")
@@ -187,6 +191,9 @@ class AuthController {
     private static long elapsed(long start) {
         return Duration.ofNanos(System.nanoTime() - start).toMillis();
     }
+
+    record CurrentUser(String id, String workspaceId, String email, String displayName, String role,
+                       boolean platformAdmin, UsageService.Usage usage) {}
 
     record AuthOptions(boolean publicSignup, boolean emailSignup, List<String> providers, String turnstileSiteKey) {}
     record LoginResponse(String accessToken, AuthenticatedUser user) {}

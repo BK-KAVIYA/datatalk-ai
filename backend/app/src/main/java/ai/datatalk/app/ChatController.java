@@ -34,7 +34,6 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 @RestController
@@ -46,19 +45,19 @@ public class ChatController {
     private final WorkspaceStore workspace;
     private final ConnectionService connections;
     private final long timeoutMs;
-    private final Semaphore slots;
+    private final UsageService usage;
     private final Map<RequestKey, RunningRequest> active = new ConcurrentHashMap<>();
     private final ScheduledThreadPoolExecutor heartbeats = new ScheduledThreadPoolExecutor(1,
         Thread.ofPlatform().daemon().name("chat-heartbeats-", 0).factory());
 
     public ChatController(AnalyticsService analytics, WorkspaceStore workspace, ConnectionService connections,
-                          @Value("${CHAT_REQUEST_TIMEOUT_SECONDS:420}") long timeoutSeconds,
-                          @Value("${AI_MAX_CONCURRENT_REQUESTS:6}") int maxConcurrent) {
+                          UsageService usage,
+                          @Value("${CHAT_REQUEST_TIMEOUT_SECONDS:420}") long timeoutSeconds) {
         this.analytics = analytics;
         this.workspace = workspace;
         this.connections = connections;
         timeoutMs = TimeUnit.SECONDS.toMillis(Math.clamp(timeoutSeconds, 30, 900));
-        slots = new Semaphore(Math.clamp(maxConcurrent, 1, 64));
+        this.usage = usage;
         heartbeats.setRemoveOnCancelPolicy(true);
     }
 
@@ -67,9 +66,21 @@ public class ChatController {
                              HttpServletResponse response) {
         var conversation = workspace.conversationMetadata(actor, input.conversationId());
         connections.requireActive(actor, input.connectionId());
-        if (!slots.tryAcquire()) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "ANALYTICS_BUSY", "The analytics service is busy.");
+        var permit = usage.acquire(actor, 1);
+        boolean started = false;
+        try {
+            var emitter = open(actor, input, response, conversation, permit);
+            started = true;
+            return emitter;
+        } finally {
+            if (!started) {
+                permit.close();
+            }
         }
+    }
+
+    private SseEmitter open(AuthenticatedUser actor, ChatInput input, HttpServletResponse response,
+                            WorkspaceStore.ConversationMetadata conversation, UsageService.Permit permit) {
         String requestId = input.requestId() == null ? UUID.randomUUID().toString() : input.requestId();
         var key = new RequestKey(actor.workspaceId(), actor.id(), requestId);
         SseEmitter emitter = new SseEmitter(timeoutMs);
@@ -115,7 +126,8 @@ public class ChatController {
                     if (interrupted) {
                         Thread.currentThread().interrupt();
                     }
-                    release(key, running);
+                    active.remove(key, running);
+                    permit.close();
                     try {
                         emitter.complete();
                     } finally {
@@ -125,31 +137,36 @@ public class ChatController {
             }
         });
         if (active.putIfAbsent(key, running) != null) {
-            slots.release();
             throw ApiException.conflict("A request with that identifier is already running.");
         }
-        var heartbeat = heartbeats.scheduleAtFixedRate(() -> {
-            try {
-                emitter.send(SseEmitter.event().comment("keepalive"));
-            } catch (IllegalStateException | IOException exception) {
+        try {
+            var heartbeat = heartbeats.scheduleAtFixedRate(() -> {
+                try {
+                    emitter.send(SseEmitter.event().comment("keepalive"));
+                } catch (IllegalStateException | IOException exception) {
+                    running.thread.interrupt();
+                }
+            }, 10, 10, TimeUnit.SECONDS);
+            emitter.onTimeout(() -> {
                 running.thread.interrupt();
-            }
-        }, 10, 10, TimeUnit.SECONDS);
-        emitter.onTimeout(() -> {
-            running.thread.interrupt();
-            emitFailure(emitter, "REQUEST_TIMEOUT", "The analytics request timed out.");
-            emitter.complete();
-        });
-        emitter.onError(error -> running.thread.interrupt());
-        emitter.onCompletion(() -> {
-            heartbeat.cancel(false);
-            if (active.get(key) == running) {
-                running.thread.interrupt();
-            }
-        });
-        response.setHeader("Cache-Control", "no-cache, no-transform");
-        response.setHeader("X-Accel-Buffering", "no");
-        running.thread.start();
+                emitFailure(emitter, "REQUEST_TIMEOUT", "The analytics request timed out.");
+                emitter.complete();
+            });
+            emitter.onError(error -> running.thread.interrupt());
+            emitter.onCompletion(() -> {
+                heartbeat.cancel(false);
+                if (active.get(key) == running) {
+                    running.thread.interrupt();
+                }
+            });
+            response.setHeader("Cache-Control", "no-cache, no-transform");
+            response.setHeader("X-Accel-Buffering", "no");
+            running.thread.start();
+        } catch (RuntimeException failure) {
+            // The analytics thread never started, so its finally block will not run: drop the registration here.
+            active.remove(key, running);
+            throw failure;
+        }
         return emitter;
     }
 
@@ -166,12 +183,6 @@ public class ChatController {
     void shutdown() {
         active.values().forEach(running -> running.thread.interrupt());
         heartbeats.shutdownNow();
-    }
-
-    private void release(RequestKey key, RunningRequest running) {
-        if (active.remove(key, running)) {
-            slots.release();
-        }
     }
 
     private static void emitProgress(SseEmitter emitter, ChatInput input, String requestId, AnalyticsEvent event) {

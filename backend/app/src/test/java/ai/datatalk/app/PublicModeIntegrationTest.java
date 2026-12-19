@@ -1,6 +1,11 @@
 package ai.datatalk.app;
 
+import ai.datatalk.ai.ModelProvider;
 import ai.datatalk.ai.OllamaProvider;
+import ai.datatalk.shared.Schema;
+import java.util.List;
+import java.util.function.Function;
+import static org.mockito.ArgumentMatchers.eq;
 import ai.datatalk.mcp.DatabaseMcpClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +48,7 @@ class PublicModeIntegrationTest {
         properties.add("PUBLIC_SIGNUP_ENABLED", () -> "true");
         properties.add("TURNSTILE_SITE_KEY", () -> "site-key-for-tests");
         properties.add("TURNSTILE_SECRET_KEY", () -> "secret-key-for-tests");
+        properties.add("QUOTA_DAILY_QUESTIONS", () -> "2");
     }
 
     @LocalServerPort
@@ -164,6 +170,97 @@ class PublicModeIntegrationTest {
         assertThat(signup.statusCode()).isEqualTo(201);
         String token = mapper.readTree(signup.body()).path("accessToken").asText();
         assertThat(authed("GET", "/workspace/users", null, token).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void chatQuotaReturns429AfterLimit() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var signup = signup("quota@example.test", ip());
+        String token = mapper.readTree(signup.body()).path("accessToken").asText();
+        var setup = chatSetup(token);
+        stubAnalytics(setup.connectionId(), false);
+        for (int i = 0; i < 2; i++) {
+            var ok = chat(token, setup, "How many orders " + i + "?");
+            assertThat(ok.statusCode()).isEqualTo(200);
+            assertThat(ok.body()).contains("event:result").doesNotContain("event:failure");
+        }
+        var third = chat(token, setup, "One more?");
+        assertThat(third.statusCode()).isEqualTo(429);
+        JsonNode body = mapper.readTree(third.body());
+        assertThat(body.path("code").asText()).isEqualTo("QUOTA_EXCEEDED");
+        assertThat(body.path("message").asText()).isEqualTo("You've used today's 2 questions. The limit resets at 00:00 UTC.");
+        JsonNode me = mapper.readTree(authed("GET", "/auth/me", null, token).body());
+        assertThat(me.path("usage").path("questionsToday").asInt()).isEqualTo(2);
+        assertThat(me.path("usage").path("dailyLimit").asInt()).isEqualTo(2);
+        assertThat(me.path("email").asText()).isEqualTo("quota@example.test");
+        assertThat(me.path("platformAdmin").asBoolean()).isFalse();
+        assertThat(mongo.getCollection("auditLogs").countDocuments(
+            new org.bson.Document("operation", "QUOTA_EXCEEDED").append("userId", me.path("id").asText()))).isEqualTo(1);
+    }
+
+    @Test
+    void failedChatReleasesSlot() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var signup = signup("failing@example.test", ip());
+        String token = mapper.readTree(signup.body()).path("accessToken").asText();
+        var setup = chatSetup(token);
+        stubAnalytics(setup.connectionId(), true);
+        var first = chat(token, setup, "This fails?");
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(first.body()).contains("event:failure");
+        var second = chat(token, setup, "This fails again?");
+        assertThat(second.statusCode()).isEqualTo(200);
+        assertThat(second.body()).contains("event:failure").doesNotContain("REQUEST_IN_PROGRESS");
+    }
+
+    @Test
+    void modelsHideBaseUrlForUsers() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        when(ollama.availableModels()).thenReturn(List.of("gemma4:26b"));
+        when(ollama.defaultModel()).thenReturn("gemma4:26b");
+        when(ollama.baseUrl()).thenReturn("http://ollama.internal:11434");
+        String token = mapper.readTree(signup("models@example.test", ip()).body()).path("accessToken").asText();
+        var response = authed("GET", "/models", null, token);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("gemma4:26b").doesNotContain("ollama.internal");
+        assertThat(mapper.readTree(response.body()).get(0).path("baseUrl").isNull()).isTrue();
+    }
+
+    private record ChatSetup(String connectionId, String conversationId) {}
+
+    private ChatSetup chatSetup(String token) throws Exception {
+        var connection = authed("POST", "/connections", "{\"name\":\"Orders\",\"type\":\"MYSQL\",\"host\":\"fixture.invalid\","
+            + "\"database\":\"sales\",\"username\":\"reader\",\"password\":\"pw\"}", token);
+        String connectionId = mapper.readTree(connection.body()).path("id").asText();
+        var conversation = authed("POST", "/conversations", "{\"connectionId\":\"" + connectionId + "\"}", token);
+        return new ChatSetup(connectionId, mapper.readTree(conversation.body()).path("id").asText());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubAnalytics(String connectionId, boolean failing) throws Exception {
+        var session = org.mockito.Mockito.mock(DatabaseMcpClient.Session.class);
+        when(ollama.defaultModel()).thenReturn("gemma4:26b");
+        if (failing) {
+            when(mcp.withSession(any(), any())).thenThrow(new IllegalStateException("analytics failure"));
+            return;
+        }
+        when(mcp.withSession(any(), any())).thenAnswer(invocation ->
+            invocation.<Function<DatabaseMcpClient.Session, ?>>getArgument(1).apply(session));
+        when(session.discover(eq(connectionId), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(new Schema(connectionId,
+            List.of(new Schema.Entity("orders", "TABLE", List.of(new Schema.Field("id", "INTEGER", false)), List.of()))));
+        when(session.businessMetrics(connectionId)).thenReturn(List.of());
+        when(ollama.generate(any(), eq("gemma4:26b"), any(), any())).thenReturn(new ModelProvider.Completion(
+            "{\"query\":null,\"clarification\":\"Which year?\"}", 10, 3));
+    }
+
+    private HttpResponse<String> chat(String token, ChatSetup setup, String question) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/chat/stream"))
+            .timeout(Duration.ofSeconds(20)).header("Accept", "text/event-stream").header("Content-Type", "application/json")
+            .header("Authorization", "Bearer " + token);
+        String json = mapper.writeValueAsString(java.util.Map.of("conversationId", setup.conversationId(),
+            "connectionId", setup.connectionId(), "question", question));
+        return client.send(builder.POST(HttpRequest.BodyPublishers.ofString(json)).build(),
+            HttpResponse.BodyHandlers.ofString());
     }
 
     private static String ip() {
