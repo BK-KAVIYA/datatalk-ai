@@ -10,6 +10,7 @@ class PublicSettings {
     private final boolean publicMode;
     private final String baseUrl;
     private final Set<String> providers = new LinkedHashSet<>();
+    private final java.util.Map<String, String[]> credentials = new java.util.HashMap<>();
     private final String turnstileSiteKey;
     private final boolean turnstileConfigured;
     private final int dailyQuestions;
@@ -31,9 +32,11 @@ class PublicSettings {
         this.baseUrl = baseUrl.strip();
         if (!googleId.isBlank() && !googleSecret.isBlank()) {
             providers.add("google");
+            credentials.put("google", new String[] {googleId.strip(), googleSecret.strip()});
         }
         if (!githubId.isBlank() && !githubSecret.isBlank()) {
             providers.add("github");
+            credentials.put("github", new String[] {githubId.strip(), githubSecret.strip()});
         }
         this.turnstileSiteKey = turnstileSiteKey.isBlank() ? null : turnstileSiteKey.strip();
         this.turnstileConfigured = this.turnstileSiteKey != null && !turnstileSecretKey.isBlank();
@@ -45,6 +48,8 @@ class PublicSettings {
     boolean publicMode() { return publicMode; }
     String baseUrl() { return baseUrl; }
     Set<String> providers() { return Set.copyOf(providers); }
+    String clientId(String provider) { return credentials.get(provider)[0]; }
+    String clientSecret(String provider) { return credentials.get(provider)[1]; }
     String turnstileSiteKey() { return turnstileSiteKey; }
     boolean turnstileConfigured() { return turnstileConfigured; }
     int dailyQuestions() { return dailyQuestions; }
