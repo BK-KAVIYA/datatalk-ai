@@ -7,6 +7,13 @@ export interface User {
   platformAdmin: boolean
 }
 
+export interface AuthOptions {
+  publicSignup: boolean
+  emailSignup: boolean
+  providers: ('google' | 'github')[]
+  turnstileSiteKey: string | null
+}
+
 export interface Session {
   accessToken: string
   user: User

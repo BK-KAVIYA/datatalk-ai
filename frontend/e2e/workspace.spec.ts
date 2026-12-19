@@ -23,7 +23,9 @@ const result = {
   },
 }
 
-async function workspace(page: Page, { signedIn = true, connections = [source] } = {}) {
+const defaultOptions = { publicSignup: false, emailSignup: false, providers: [] as string[], turnstileSiteKey: null as string | null }
+
+async function workspace(page: Page, { signedIn = true, connections = [source], options = defaultOptions } = {}) {
   const available = [...connections]
   const members = [session.user]
   await page.route('**/api/v1/**', async (route) => {
@@ -32,6 +34,11 @@ async function workspace(page: Page, { signedIn = true, connections = [source] }
     const respond = (json: unknown) => route.fulfill({ json })
     if (path === '/auth/refresh') return signedIn ? respond(session) : route.fulfill({ status: 401 })
     if (path === '/auth/setup') return respond({ required: false })
+    if (path === '/auth/options') return respond(options)
+    if (path === '/auth/signup') {
+      expect(route.request().postDataJSON()).toEqual({ email: 'new@example.com', password: 'a-long-password-1', displayName: 'New User', captchaToken: 'test-token' })
+      return route.fulfill({ status: 201, json: session })
+    }
     if (path === '/auth/login') {
       if (route.request().postDataJSON().password === 'demo-password') return respond(session)
       return route.fulfill({ status: 401, json: { message: 'Invalid email or password.' } })
@@ -180,4 +187,58 @@ test('renders streamed analytics results, query details, charts, and an export',
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Export', exact: true }).click()
   expect((await download).suggestedFilename()).toBe('Sales by region.csv')
+})
+
+test.describe('public sign-up', () => {
+  const publicOptions = { publicSignup: true, emailSignup: true, providers: ['github', 'google'], turnstileSiteKey: 'site-key' }
+  async function stubTurnstile(page: Page) {
+    await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', (route) => route.fulfill({
+      contentType: 'text/javascript',
+      body: "window.turnstile = { render: (el, opts) => { opts.callback('test-token'); return 'id' }, remove() {}, reset() {} }",
+    }))
+  }
+
+  test('showsProviderButtonsFromOptions', async ({ page }) => {
+    await workspace(page, { signedIn: false, options: { ...publicOptions, emailSignup: false } })
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Continue with GitHub' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Create account' })).toHaveCount(0)
+    const navigated = page.waitForRequest('**/api/v1/auth/oauth2/authorization/google', { timeout: 5000 }).catch(() => null)
+    await page.route('**/api/v1/auth/oauth2/authorization/google', (route) => route.fulfill({ contentType: 'text/html', body: 'ok' }))
+    await page.getByRole('button', { name: 'Continue with Google' }).click()
+    expect(await navigated).not.toBeNull()
+  })
+
+  test('createAccountTabPostsSignup', async ({ page }) => {
+    await stubTurnstile(page)
+    await workspace(page, { signedIn: false, options: publicOptions })
+    await page.goto('/')
+    await page.getByRole('tab', { name: 'Create account' }).click()
+    await page.getByLabel('Display name').fill('New User')
+    await page.getByLabel('Email', { exact: true }).fill('new@example.com')
+    await page.getByLabel('Password', { exact: true }).fill('a-long-password-1')
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await expect(page.getByRole('heading', { name: 'Talk to your data.' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Switch to dark mode' })).toBeVisible()
+  })
+
+  test('showsErrorFromQuery', async ({ page }) => {
+    await workspace(page, { signedIn: false })
+    await page.goto('/login?error=email_in_use')
+    await expect(page.getByRole('alert')).toHaveText('An account with this email already exists. Sign in with the method you used before.')
+  })
+
+  test('completesOauthSignIn', async ({ page }) => {
+    await workspace(page)
+    await page.goto('/auth/complete')
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('button', { name: 'Switch to dark mode' })).toBeVisible()
+  })
+
+  test('failedOauthCompletionShowsError', async ({ page }) => {
+    await workspace(page, { signedIn: false })
+    await page.goto('/auth/complete')
+    await expect(page.getByRole('alert')).toHaveText('Sign-in failed. Please try again.')
+  })
 })
