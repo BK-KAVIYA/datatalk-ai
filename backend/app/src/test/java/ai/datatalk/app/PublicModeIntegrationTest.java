@@ -11,7 +11,8 @@ import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
-import org.junit.jupiter.api.Disabled;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +25,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -38,6 +41,8 @@ class PublicModeIntegrationTest {
         properties.add("JWT_SECRET", PublicModeIntegrationTest::randomSecret);
         properties.add("CREDENTIAL_ENCRYPTION_KEY", PublicModeIntegrationTest::randomSecret);
         properties.add("PUBLIC_SIGNUP_ENABLED", () -> "true");
+        properties.add("TURNSTILE_SITE_KEY", () -> "site-key-for-tests");
+        properties.add("TURNSTILE_SECRET_KEY", () -> "secret-key-for-tests");
     }
 
     @LocalServerPort
@@ -48,6 +53,12 @@ class PublicModeIntegrationTest {
     DatabaseMcpClient mcp;
     @MockitoBean
     OllamaProvider ollama;
+    @MockitoBean
+    TurnstileVerifier turnstile;
+    @Autowired
+    MongoTemplate mongo;
+
+    private static final AtomicInteger SEQUENCE = new AtomicInteger();
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
@@ -57,10 +68,10 @@ class PublicModeIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(200);
         JsonNode body = mapper.readTree(response.body());
         assertThat(body.path("publicSignup").asBoolean()).isTrue();
-        assertThat(body.path("emailSignup").asBoolean()).isFalse();
+        assertThat(body.path("emailSignup").asBoolean()).isTrue();
         assertThat(body.path("providers").isArray()).isTrue();
         assertThat(body.path("providers")).isEmpty();
-        assertThat(body.path("turnstileSiteKey").isNull()).isTrue();
+        assertThat(body.path("turnstileSiteKey").asText()).isEqualTo("site-key-for-tests");
     }
 
     @Test
@@ -74,12 +85,106 @@ class PublicModeIntegrationTest {
     }
 
     @Test
-    @Disabled("enabled in Task 3")
+    void signupCreatesIsolatedWorkspace() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var a = signup("iso-a@example.test", ip());
+        var b = signup("iso-b@example.test", ip());
+        assertThat(a.statusCode()).isEqualTo(201);
+        assertThat(b.statusCode()).isEqualTo(201);
+        JsonNode userA = mapper.readTree(a.body()).path("user");
+        JsonNode userB = mapper.readTree(b.body()).path("user");
+        assertThat(userA.path("workspaceId").asText()).startsWith("ws_").isNotEqualTo(userB.path("workspaceId").asText());
+        assertThat(userA.path("role").asText()).isEqualTo("ADMIN");
+        assertThat(userB.path("role").asText()).isEqualTo("ADMIN");
+        assertThat(userA.path("platformAdmin").asBoolean()).isFalse();
+        assertThat(a.headers().allValues("Set-Cookie")).anyMatch(c -> c.startsWith("datatalk_refresh="));
+        String tokenA = mapper.readTree(a.body()).path("accessToken").asText();
+        String tokenB = mapper.readTree(b.body()).path("accessToken").asText();
+
+        var connection = authed("POST", "/connections", "{\"name\":\"A db\",\"type\":\"MYSQL\",\"host\":\"fixture.invalid\","
+            + "\"database\":\"sales\",\"username\":\"reader\",\"password\":\"pw\"}", tokenA);
+        assertThat(connection.statusCode()).isEqualTo(201);
+        String connectionId = mapper.readTree(connection.body()).path("id").asText();
+        assertThat(authed("GET", "/connections", null, tokenA).body()).contains(connectionId);
+        assertThat(authed("GET", "/connections", null, tokenB).body()).doesNotContain(connectionId);
+
+        var conversation = authed("POST", "/conversations", "{\"title\":\"private chat\"}", tokenA);
+        assertThat(conversation.statusCode()).isEqualTo(201);
+        String conversationId = mapper.readTree(conversation.body()).path("id").asText();
+        assertThat(authed("GET", "/conversations/" + conversationId, null, tokenA).statusCode()).isEqualTo(200);
+        assertThat(authed("GET", "/conversations/" + conversationId, null, tokenB).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void signupRejectsBadCaptcha() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(false);
+        var response = signup("captcha@example.test", ip());
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(mapper.readTree(response.body()).path("code").asText()).isEqualTo("CAPTCHA_FAILED");
+        assertThat(mongo.getCollection("users").countDocuments(new org.bson.Document("email", "captcha@example.test"))).isZero();
+    }
+
+    @Test
+    void signupDuplicateEmailIsGenericConflict() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        assertThat(signup("Dupe@Example.test", ip()).statusCode()).isEqualTo(201);
+        var second = signup("dupe@example.TEST", ip());
+        assertThat(second.statusCode()).isEqualTo(409);
+        assertThat(mapper.readTree(second.body()).path("code").asText()).isEqualTo("CONFLICT");
+    }
+
+    @Test
+    void signupRateLimitedPerIp() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String address = ip();
+        for (int i = 0; i < 5; i++) {
+            assertThat(signup("limit" + i + "-" + SEQUENCE.incrementAndGet() + "@example.test", address).statusCode()).isEqualTo(201);
+        }
+        var sixth = signup("limit-sixth@example.test", address);
+        assertThat(sixth.statusCode()).isEqualTo(429);
+        assertThat(mapper.readTree(sixth.body()).path("code").asText()).isEqualTo("RATE_LIMITED");
+    }
+
+    @Test
+    void signupRejectsShortPasswordAndBlankName() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var weak = send("POST", "/auth/signup", "{\"email\":\"weak@example.test\",\"password\":\"short\","
+            + "\"displayName\":\"Weak\",\"captchaToken\":\"ok\"}", ip());
+        assertThat(weak.statusCode()).isEqualTo(400);
+        assertThat(mapper.readTree(weak.body()).path("code").asText()).isEqualTo("INVALID_PASSWORD");
+        var blank = send("POST", "/auth/signup", "{\"email\":\"blank@example.test\",\"password\":\"a-long-enough-password\","
+            + "\"displayName\":\"\",\"captchaToken\":\"ok\"}", ip());
+        assertThat(blank.statusCode()).isEqualTo(400);
+    }
+
+    @Test
     void membersEndpointsRefusedForNonPlatformAdmins() throws Exception {
-        // Task 3: sign up a user by email (workspace ADMIN, not platform admin), then expect 403 on the
-        // members endpoints because public mode requires a platform administrator.
-        String token = null;
-        assertThat(token).isNotNull();
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        var signup = signup("member-check@example.test", ip());
+        assertThat(signup.statusCode()).isEqualTo(201);
+        String token = mapper.readTree(signup.body()).path("accessToken").asText();
+        assertThat(authed("GET", "/workspace/users", null, token).statusCode()).isEqualTo(403);
+    }
+
+    private static String ip() {
+        int n = SEQUENCE.incrementAndGet();
+        return "198.51.100." + (n % 250 + 1) + ", 198.51.101." + n;
+    }
+
+    private HttpResponse<String> signup(String email, String forwardedFor) throws Exception {
+        return send("POST", "/auth/signup", mapper.writeValueAsString(java.util.Map.of("email", email,
+            "password", "a-long-enough-password", "displayName", "Test User", "captchaToken", "ok")), forwardedFor);
+    }
+
+    private HttpResponse<String> authed(String method, String path, String json, String token) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1" + path))
+            .timeout(Duration.ofSeconds(12)).header("Accept", "application/json").header("Authorization", "Bearer " + token);
+        var body = HttpRequest.BodyPublishers.noBody();
+        if (json != null) {
+            builder.header("Content-Type", "application/json");
+            body = HttpRequest.BodyPublishers.ofString(json);
+        }
+        return client.send(builder.method(method, body).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> send(String method, String path, String json, String forwardedFor) throws Exception {

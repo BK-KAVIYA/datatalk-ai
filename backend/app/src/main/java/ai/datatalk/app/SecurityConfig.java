@@ -59,8 +59,8 @@ class SecurityConfig {
                 .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC, jakarta.servlet.DispatcherType.ERROR).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/v1/auth/setup", "/api/v1/auth/options", "/actuator/health", "/actuator/health/**",
                     "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/refresh",
-                    "/api/v1/auth/logout").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/setup", "/api/v1/auth/signup", "/api/v1/auth/login",
+                    "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
                 .requestMatchers("/actuator/prometheus").hasRole(settings.publicMode() ? "PLATFORM_ADMIN" : "ADMIN")
                 .requestMatchers("/api/v1/**").authenticated()
                 .anyRequest().denyAll())

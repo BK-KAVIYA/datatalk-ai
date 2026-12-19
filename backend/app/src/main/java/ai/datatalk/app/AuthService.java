@@ -178,9 +178,12 @@ class AuthService {
             true, Instant.now(), null, identity == null ? null : List.of(identity), null);
         try {
             return mongo.insert(account, USERS);
-        } catch (DuplicateKeyException error) {
+        } catch (RuntimeException error) {
             mongo.remove(query(where("_id").is(workspaceId)), "workspaces");
-            throw ApiException.conflict("This account already exists.");
+            if (error instanceof DuplicateKeyException) {
+                throw ApiException.conflict("This account already exists.");
+            }
+            throw error;
         }
     }
 
@@ -194,12 +197,18 @@ class AuthService {
             Account.class, USERS));
     }
 
-    private Account create(String id, String workspaceId, String email, String password, String displayName, Role role) {
+    /** Applies the password rules and returns the hash to store. */
+    String hashPassword(String password) {
         if (!validPasswordSize(password) || password.length() < 12) {
             throw ApiException.badRequest("INVALID_PASSWORD", "Enter a password with at least 12 characters and at most 72 UTF-8 bytes.");
         }
+        return passwords.encode(password);
+    }
+
+    private Account create(String id, String workspaceId, String email, String password, String displayName, Role role) {
+        String hash = hashPassword(password);
         var account = new Account(id, workspaceId, normalizeEmail(email), displayName.strip(),
-            passwords.encode(password), role, true, Instant.now(), ADMIN_ID.equals(id) ? Boolean.TRUE : null, null, null);
+            hash, role, true, Instant.now(), ADMIN_ID.equals(id) ? Boolean.TRUE : null, null, null);
         try {
             return mongo.insert(account, USERS);
         } catch (DuplicateKeyException error) {

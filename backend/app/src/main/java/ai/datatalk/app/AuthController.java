@@ -38,13 +38,16 @@ class AuthController {
     private final boolean secureCookie;
     private final RateLimiter limiter;
     private final PublicSettings settings;
+    private final TurnstileVerifier turnstile;
 
     AuthController(AuthService auth, WorkspaceStore store, RateLimiter limiter, PublicSettings settings,
+                   TurnstileVerifier turnstile,
                    @Value("${AUTH_COOKIE_SECURE:true}") boolean secureCookie) {
         this.auth = auth;
         this.store = store;
         this.limiter = limiter;
         this.settings = settings;
+        this.turnstile = turnstile;
         this.secureCookie = secureCookie;
     }
 
@@ -64,6 +67,23 @@ class AuthController {
         allowAuthentication(request);
         var session = auth.setup(input.email(), input.password(), input.displayName(), input.setupToken());
         store.audit(session.user(), "ADMIN_SETUP", null, true, 0);
+        return loginResponse(session, HttpStatus.CREATED);
+    }
+
+    @PostMapping(path = "/auth/signup", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<LoginResponse> signup(@Valid @RequestBody SignupInput input, HttpServletRequest request) {
+        if (!settings.publicMode() || !settings.turnstileConfigured()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SIGNUP_DISABLED", "Sign-up is not available.");
+        }
+        requireSameSite(request);
+        limiter.check("signup", request.getRemoteAddr(), 5, Duration.ofHours(1));
+        if (!turnstile.verify(input.captchaToken(), request.getRemoteAddr())) {
+            throw ApiException.badRequest("CAPTCHA_FAILED", "Verification failed. Please try again.");
+        }
+        String hash = auth.hashPassword(input.password());
+        var account = auth.createAccount(input.email(), hash, input.displayName(), null);
+        var session = auth.openSession(account);
+        store.audit(session.user(), "SIGNUP", null, true, 0);
         return loginResponse(session, HttpStatus.CREATED);
     }
 
@@ -170,6 +190,8 @@ class AuthController {
 
     record AuthOptions(boolean publicSignup, boolean emailSignup, List<String> providers, String turnstileSiteKey) {}
     record LoginResponse(String accessToken, AuthenticatedUser user) {}
+    record SignupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
+                       @NotBlank @Size(min = 1, max = 80) String displayName, @Size(max = 4096) String captchaToken) {}
     record LoginInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password) {}
     record SetupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
                       @NotBlank @Size(max = 120) String displayName, @NotBlank @Size(max = 512) String setupToken) {}

@@ -100,6 +100,14 @@ class AuthMigrationIntegrationTest {
         assertThat(request("GET", "/actuator/prometheus", null, second).statusCode()).isNotEqualTo(403);
     }
 
+    @Test
+    void signupIs404InPrivateMode() throws Exception {
+        var response = request("POST", "/auth/signup", Map.of("email", "new@example.test",
+            "password", "a-long-enough-password", "displayName", "New", "captchaToken", "x"), null);
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(mapper.readTree(response.body()).path("code").asText()).isEqualTo("SIGNUP_DISABLED");
+    }
+
     private String adminToken() throws Exception {
         var setup = request("POST", "/auth/setup", Map.of("email", "admin@example.test", "password", ADMIN_PASSWORD,
             "displayName", "Fixture Administrator", "setupToken", SETUP_TOKEN), null);
