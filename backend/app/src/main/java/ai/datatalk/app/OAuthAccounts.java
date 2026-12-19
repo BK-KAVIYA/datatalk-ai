@@ -75,7 +75,7 @@ class OAuthAccounts {
         String email = id.verifiedEmail() == null || id.verifiedEmail().isBlank()
             ? null : AuthService.normalizeEmail(id.verifiedEmail());
 
-        // 1. Linking to the signed-in account.
+        // 1. Linking to the signed-in account (at most one identity per provider).
         if (linkUserId != null) {
             if (existing.isPresent()) {
                 if (!existing.get().id().equals(linkUserId)) {
@@ -85,7 +85,7 @@ class OAuthAccounts {
             }
             try {
                 return auth.addIdentity(linkUserId, identity(id, email))
-                    .<Outcome>map(Linked::new).orElse(new Refused("oauth_failed"));
+                    .<Outcome>map(Linked::new).orElseGet(() -> refusedLink(linkUserId, id.provider()));
             } catch (DuplicateKeyException taken) {
                 return new Refused("identity_in_use");
             }
@@ -119,6 +119,17 @@ class OAuthAccounts {
                 .<Outcome>map(found -> found.enabled() ? new SignIn(found, false) : new Refused("account_disabled"))
                 .orElse(new Refused("email_in_use"));
         }
+    }
+
+    /**
+     * Why {@code addIdentity} refused: the enabled target already holds another identity for this provider (one per
+     * provider) gives {@code identity_in_use}; a missing or disabled target gives {@code oauth_failed}.
+     */
+    private Refused refusedLink(String linkUserId, String provider) {
+        boolean providerTaken = auth.findById(linkUserId).filter(Account::enabled)
+            .map(account -> account.identitiesOrEmpty().stream().anyMatch(i -> provider.equals(i.provider())))
+            .orElse(false);
+        return new Refused(providerTaken ? "identity_in_use" : "oauth_failed");
     }
 
     private static Account.Identity identity(ProviderIdentity id, String email) {

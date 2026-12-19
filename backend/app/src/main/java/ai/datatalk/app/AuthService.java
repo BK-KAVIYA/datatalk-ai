@@ -194,18 +194,23 @@ class AuthService {
             where("provider").is(provider).and("subject").is(subject))), Account.class, USERS));
     }
 
+    java.util.Optional<Account> findById(String userId) {
+        return java.util.Optional.ofNullable(mongo.findById(userId, Account.class, USERS));
+    }
+
     java.util.Optional<Account> findByEmail(String email) {
         return java.util.Optional.ofNullable(mongo.findOne(query(where("email").is(normalizeEmail(email))),
             Account.class, USERS));
     }
 
     /**
-     * Attaches a provider identity to an enabled account that does not already have it. Empty when the account is
-     * missing, disabled or already linked. Throws {@link DuplicateKeyException} when another account holds the identity.
+     * Attaches a provider identity to an enabled account that has no identity for that provider yet (at most one per
+     * provider). Empty when the account is missing, disabled or already holds an identity for the provider. Throws
+     * {@link DuplicateKeyException} when another account holds the identity.
      */
     java.util.Optional<Account> addIdentity(String userId, Account.Identity identity) {
-        var target = query(where("_id").is(userId).and("enabled").is(true).and("identities").not().elemMatch(
-            where("provider").is(identity.provider()).and("subject").is(identity.subject())));
+        var target = query(where("_id").is(userId).and("enabled").is(true)
+            .and("identities.provider").ne(identity.provider()));
         return java.util.Optional.ofNullable(mongo.findAndModify(target, new Update().push("identities", identity),
             org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true), Account.class, USERS));
     }

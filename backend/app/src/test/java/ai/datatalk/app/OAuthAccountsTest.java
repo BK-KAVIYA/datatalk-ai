@@ -218,6 +218,23 @@ class OAuthAccountsTest {
         assertThat(publicAccounts.resolve(identity, owner.id())).isEqualTo(new OAuthAccounts.Refused("account_disabled"));
     }
 
+    @Test
+    void secondIdentitySameProviderRefused() {
+        Account owner = emailAccount(unique("one-per") + "@example.test");
+        var first = github(unique("sub"), unique("first") + "@example.test");
+        assertThat(publicAccounts.resolve(first, owner.id())).isInstanceOf(OAuthAccounts.Linked.class);
+        var second = github(unique("sub"), unique("second") + "@example.test");
+        assertThat(publicAccounts.resolve(second, owner.id())).isEqualTo(new OAuthAccounts.Refused("identity_in_use"));
+        assertThat(auth.findByIdentity("github", second.subject())).isEmpty();
+        // The store itself refuses a second identity for the provider, so a race cannot add one either.
+        assertThat(auth.addIdentity(owner.id(), new Account.Identity("github", second.subject(), null,
+            java.time.Instant.now()))).isEmpty();
+        // Relinking the same identity is still a no-op success, and another provider can still be linked.
+        assertThat(publicAccounts.resolve(first, owner.id())).isInstanceOf(OAuthAccounts.Linked.class);
+        assertThat(publicAccounts.resolve(google(unique("sub"), null), owner.id())).isInstanceOf(OAuthAccounts.Linked.class);
+        assertThat(mongo.findById(owner.id(), Account.class, "users").identitiesOrEmpty()).hasSize(2);
+    }
+
     private Account signIn(OAuthAccounts.Outcome outcome) {
         assertThat(outcome).isInstanceOf(OAuthAccounts.SignIn.class);
         return ((OAuthAccounts.SignIn) outcome).account();
