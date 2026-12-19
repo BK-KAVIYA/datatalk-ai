@@ -21,6 +21,7 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -33,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 class AuthController {
     private static final String REFRESH_COOKIE = "datatalk_refresh";
+    static final String LINK_COOKIE = "datatalk_link";
     private final AuthService auth;
     private final WorkspaceStore store;
     private final boolean secureCookie;
@@ -125,6 +127,35 @@ class AuthController {
             usage.today(actor)));
     }
 
+    /**
+     * Starts linking a provider to the signed-in account: the single-use ticket goes on this browser as the
+     * {@code datatalk_link} cookie (never in a URL), and the app then navigates to the returned start URL.
+     */
+    @PostMapping("/auth/oauth2/link/{provider}")
+    ResponseEntity<LinkStart> startLink(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable String provider,
+                                        HttpServletRequest request) {
+        if (!settings.providers().contains(provider)) {
+            throw ApiException.notFound("This sign-in method is not available.");
+        }
+        requireSameSite(request);
+        String ticket = auth.createLinkTicket(actor.id(), provider);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.SET_COOKIE, linkCookie(ticket, AuthService.LINK_TICKET_LIFETIME, secureCookie).toString())
+            .body(new LinkStart(OAuthLoginHandlers.AUTHORIZATION_BASE + "/" + provider));
+    }
+
+    @GetMapping("/auth/identities")
+    ResponseEntity<AuthService.SignInMethods> identities(@AuthenticationPrincipal AuthenticatedUser actor) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(auth.signInMethods(actor.id()));
+    }
+
+    @DeleteMapping("/auth/identities/{provider}")
+    ResponseEntity<Void> unlink(@AuthenticationPrincipal AuthenticatedUser actor, @PathVariable String provider) {
+        auth.unlinkIdentity(actor.id(), provider);
+        store.audit(actor, "IDENTITY_UNLINKED", null, true, 0);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/workspace/users")
     List<AuthenticatedUser> members(@AuthenticationPrincipal AuthenticatedUser actor) {
         return auth.members(actor);
@@ -161,6 +192,12 @@ class AuthController {
     static ResponseCookie refreshCookie(String value, Duration duration, boolean secure) {
         return ResponseCookie.from(REFRESH_COOKIE, value)
             .path("/api/v1/auth").httpOnly(true).secure(secure).sameSite("Strict").maxAge(duration).build();
+    }
+
+    /** The link-ticket cookie, shared with the provider sign-in handler, which clears it on every callback. */
+    static ResponseCookie linkCookie(String value, Duration duration, boolean secure) {
+        return ResponseCookie.from(LINK_COOKIE, value)
+            .path("/api/v1/auth/oauth2").httpOnly(true).secure(secure).sameSite("Lax").maxAge(duration).build();
     }
 
     private void allowAuthentication(HttpServletRequest request) {
@@ -201,6 +238,7 @@ class AuthController {
                        boolean platformAdmin, UsageService.Usage usage) {}
 
     record AuthOptions(boolean publicSignup, boolean emailSignup, List<String> providers, String turnstileSiteKey) {}
+    record LinkStart(String url) {}
     record LoginResponse(String accessToken, AuthenticatedUser user) {}
     record SignupInput(@NotBlank @Email @Size(max = 254) String email, @NotBlank @Size(max = 256) String password,
                        @NotBlank @Size(min = 1, max = 80) String displayName, @Size(max = 4096) String captchaToken) {}

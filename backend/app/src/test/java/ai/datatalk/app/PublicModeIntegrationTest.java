@@ -173,6 +173,24 @@ class PublicModeIntegrationTest {
     }
 
     @Test
+    void signInMethodsForEmailAccountWithoutProviders() throws Exception {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+        String token = mapper.readTree(signup("methods@example.test", ip()).body()).path("accessToken").asText();
+        var identities = authed("GET", "/auth/identities", null, token);
+        assertThat(identities.statusCode()).isEqualTo(200);
+        assertThat(identities.headers().firstValue("Cache-Control")).hasValueSatisfying(v -> assertThat(v).contains("no-store"));
+        JsonNode body = mapper.readTree(identities.body());
+        assertThat(body.path("hasPassword").asBoolean()).isTrue();
+        assertThat(body.path("identities").isArray()).isTrue();
+        assertThat(body.path("identities")).isEmpty();
+        // No provider is configured here, so linking is not available and there is nothing to unlink.
+        var link = authed("POST", "/auth/oauth2/link/google", null, token);
+        assertThat(link.statusCode()).isEqualTo(404);
+        assertThat(link.headers().allValues("Set-Cookie")).noneMatch(c -> c.startsWith("datatalk_link="));
+        assertThat(authed("DELETE", "/auth/identities/google", null, token).statusCode()).isEqualTo(404);
+    }
+
+    @Test
     void chatQuotaReturns429AfterLimit() throws Exception {
         when(turnstile.verify(any(), any())).thenReturn(true);
         var signup = signup("quota@example.test", ip());

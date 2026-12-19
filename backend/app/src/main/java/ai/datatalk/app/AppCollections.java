@@ -20,6 +20,8 @@ class AppCollections {
             mongo.indexOps("workspaces").createIndex(new Index("ownerId", Direction.ASC));
             mongo.indexOps("refreshTokens").createIndex(new Index("tokenHash", Direction.ASC).unique());
             mongo.indexOps("refreshTokens").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
+            mongo.indexOps(AuthService.LINK_TICKETS).createIndex(new Index("expiresAt", Direction.ASC)
+                .expire(Duration.ZERO));
             mongo.indexOps("usage").createIndex(new Index("expiresAt", Direction.ASC).expire(Duration.ZERO));
             mongo.indexOps("connections").createIndex(new Index("workspaceId", Direction.ASC).on("name", Direction.ASC));
             mongo.indexOps("conversations").createIndex(new Index("workspaceId", Direction.ASC)

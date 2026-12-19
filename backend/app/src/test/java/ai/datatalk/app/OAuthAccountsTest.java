@@ -201,6 +201,23 @@ class OAuthAccountsTest {
         assertThat(unverified.verifiedEmail()).isNull();
     }
 
+    @Test
+    void missingProviderSubjectGivesNoIdentity() {
+        assertThat(OAuthAccounts.ProviderIdentity.github(Map.of("login", "octo",
+            GitHubEmails.VERIFIED_EMAIL, "o@x.com"))).isNull();
+        assertThat(OAuthAccounts.ProviderIdentity.github(Map.of("id", " ", "login", "octo"))).isNull();
+        assertThat(OAuthAccounts.ProviderIdentity.google(Map.of("email", "a@x.com", "email_verified", true))).isNull();
+        assertThat(OAuthAccounts.ProviderIdentity.google(Map.of("sub", "", "email", "a@x.com"))).isNull();
+    }
+
+    @Test
+    void linkToDisabledAccountAlreadyHoldingIdentityRefused() {
+        var identity = google(unique("sub"), unique("relink") + "@example.test");
+        Account owner = signIn(publicAccounts.resolve(identity, null));
+        mongo.updateFirst(query(where("_id").is(owner.id())), new Update().set("enabled", false), "users");
+        assertThat(publicAccounts.resolve(identity, owner.id())).isEqualTo(new OAuthAccounts.Refused("account_disabled"));
+    }
+
     private Account signIn(OAuthAccounts.Outcome outcome) {
         assertThat(outcome).isInstanceOf(OAuthAccounts.SignIn.class);
         return ((OAuthAccounts.SignIn) outcome).account();

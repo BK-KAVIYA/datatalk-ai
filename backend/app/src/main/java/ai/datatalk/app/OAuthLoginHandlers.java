@@ -2,6 +2,7 @@ package ai.datatalk.app;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -48,12 +49,13 @@ class OAuthLoginHandlers implements AuthenticationSuccessHandler, Authentication
         long start = System.nanoTime();
         OAuthAccounts.ProviderIdentity identity = identity(authentication);
         if (identity == null) {
+            clearLinkCookie(response);
             refuse(response, "oauth_failed", start);
             return;
         }
         String ip = request.getRemoteAddr();
         try {
-            var outcome = accounts.resolve(identity, linkUserId(request, response),
+            var outcome = accounts.resolve(identity, linkUserId(request, response, identity.provider()),
                 () -> limiter.check("signup", ip, 5, Duration.ofHours(1)));
             switch (outcome) {
                 case OAuthAccounts.SignIn signIn -> {
@@ -83,15 +85,29 @@ class OAuthLoginHandlers implements AuthenticationSuccessHandler, Authentication
     public void onAuthenticationFailure(HttpServletRequest request, HttpServletResponse response,
                                         AuthenticationException exception) throws IOException {
         log.info("Provider sign-in rejected type={}", exception.getClass().getSimpleName());
+        clearLinkCookie(response);
         refuse(response, "oauth_failed", System.nanoTime());
     }
 
     /**
-     * The account a link request targets, or null for an ordinary sign-in. Task 7 reads the {@code datatalk_link}
-     * ticket here (and clears it on {@code response}); until then every callback is an ordinary sign-in.
+     * The account a link request targets, or null for an ordinary sign-in. Redeems the {@code datatalk_link} ticket
+     * at most once (valid, unexpired and for this provider) and always clears the cookie.
      */
-    String linkUserId(HttpServletRequest request, HttpServletResponse response) {
-        return null;
+    String linkUserId(HttpServletRequest request, HttpServletResponse response, String provider) {
+        clearLinkCookie(response);
+        String ticket = null;
+        if (request.getCookies() != null) {
+            for (Cookie cookie : request.getCookies()) {
+                if (AuthController.LINK_COOKIE.equals(cookie.getName())) {
+                    ticket = cookie.getValue();
+                }
+            }
+        }
+        return ticket == null ? null : auth.redeemLinkTicket(ticket, provider).orElse(null);
+    }
+
+    private void clearLinkCookie(HttpServletResponse response) {
+        response.addHeader(HttpHeaders.SET_COOKIE, AuthController.linkCookie("", Duration.ZERO, secureCookie).toString());
     }
 
     static OAuthAccounts.ProviderIdentity identity(Authentication authentication) {

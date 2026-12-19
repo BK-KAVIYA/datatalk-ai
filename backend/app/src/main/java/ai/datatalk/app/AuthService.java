@@ -27,6 +27,8 @@ import org.springframework.stereotype.Service;
 class AuthService {
     private static final String USERS = "users";
     private static final String SESSIONS = "refreshTokens";
+    static final String LINK_TICKETS = "linkTickets";
+    static final Duration LINK_TICKET_LIFETIME = Duration.ofSeconds(120);
     private static final String ADMIN_ID = "initial-administrator";
     private static final String DEFAULT_WORKSPACE = "default-workspace";
     private static final Duration SESSION_DURATION = Duration.ofDays(7);
@@ -208,6 +210,60 @@ class AuthService {
             org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true), Account.class, USERS));
     }
 
+    /**
+     * A single-use ticket that turns the next {@code provider} callback in this browser into a link to {@code userId}.
+     * Only its hash is stored; the raw value goes in the {@code datatalk_link} cookie.
+     */
+    String createLinkTicket(String userId, String provider) {
+        String ticket = randomToken();
+        mongo.insert(new LinkTicket(tokenHash(ticket), userId, provider, Instant.now().plus(LINK_TICKET_LIFETIME)),
+            LINK_TICKETS);
+        return ticket;
+    }
+
+    /** Redeems a link ticket at most once: the user id when it is valid, unexpired and for {@code provider}. */
+    java.util.Optional<String> redeemLinkTicket(String ticket, String provider) {
+        String hash = tokenHash(ticket);
+        if (hash == null || provider == null) {
+            return java.util.Optional.empty();
+        }
+        LinkTicket redeemed = mongo.findAndRemove(query(where("_id").is(hash).and("provider").is(provider)
+            .and("expiresAt").gt(Instant.now())), LinkTicket.class, LINK_TICKETS);
+        return java.util.Optional.ofNullable(redeemed).map(LinkTicket::userId);
+    }
+
+    /** The account's sign-in methods. */
+    SignInMethods signInMethods(String userId) {
+        Account account = mongo.findById(userId, Account.class, USERS);
+        if (account == null) {
+            throw ApiException.notFound("This account does not exist.");
+        }
+        return new SignInMethods(account.identitiesOrEmpty().stream()
+            .map(identity -> new LinkedIdentity(identity.provider(), identity.email(), identity.linkedAt())).toList(),
+            account.passwordHash() != null);
+    }
+
+    /**
+     * Removes the account's {@code provider} identity, atomically refusing when it is the last way to sign in (no
+     * password and no identity from another provider).
+     */
+    void unlinkIdentity(String userId, String provider) {
+        var keepsAnotherMethod = new org.springframework.data.mongodb.core.query.Criteria().orOperator(
+            where("passwordHash").type(org.springframework.data.mongodb.core.schema.JsonSchemaObject.Type.STRING),
+            where("identities").elemMatch(where("provider").ne(provider)));
+        var target = query(where("_id").is(userId).and("identities.provider").is(provider)
+            .andOperator(keepsAnotherMethod));
+        var removed = mongo.updateFirst(target, new Update().pull("identities",
+            new org.bson.Document("provider", provider)), USERS);
+        if (removed.getModifiedCount() > 0) {
+            return;
+        }
+        if (mongo.exists(query(where("_id").is(userId).and("identities.provider").is(provider)), USERS)) {
+            throw ApiException.conflict("Keep at least one way to sign in.");
+        }
+        throw ApiException.notFound("This sign-in method is not linked.");
+    }
+
     /** Applies the password rules and returns the hash to store. */
     String hashPassword(String password) {
         if (!validPasswordSize(password) || password.length() < 12) {
@@ -269,5 +325,8 @@ class AuthService {
     public enum Role { ADMIN, ANALYST, VIEWER }
 
     private record Session(@Id String id, String userId, String tokenHash, Instant expiresAt) {}
+    private record LinkTicket(@Id String id, String userId, String provider, Instant expiresAt) {}
+    record LinkedIdentity(String provider, String email, Instant linkedAt) {}
+    record SignInMethods(List<LinkedIdentity> identities, boolean hasPassword) {}
     record SessionResponse(String accessToken, String refreshToken, Duration cookieLifetime, AuthenticatedUser user) {}
 }

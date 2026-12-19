@@ -22,17 +22,30 @@ class OAuthAccounts {
 
     /** The provider's view of the user. {@code verifiedEmail} is null unless the provider verified it. */
     record ProviderIdentity(String provider, String subject, String verifiedEmail, String displayName) {
-        /** From Google's OIDC claims; the email counts only when {@code email_verified} is true. */
+        /**
+         * From Google's OIDC claims; the email counts only when {@code email_verified} is true. Null when the
+         * claims carry no {@code sub}.
+         */
         static ProviderIdentity google(Map<String, Object> claims) {
-            return new ProviderIdentity("google", String.valueOf(claims.get("sub")),
+            String subject = subject(claims.get("sub"));
+            return subject == null ? null : new ProviderIdentity("google", subject,
                 GitHubEmails.verifiedOidcEmail(claims).orElse(null), text(claims.get("name")));
         }
 
-        /** From GitHub's user attributes plus {@link GitHubEmails#VERIFIED_EMAIL}; the profile email is ignored. */
+        /**
+         * From GitHub's user attributes plus {@link GitHubEmails#VERIFIED_EMAIL}; the profile email is ignored.
+         * Null when the attributes carry no {@code id}.
+         */
         static ProviderIdentity github(Map<String, Object> attributes) {
+            String subject = subject(attributes.get("id"));
             String name = text(attributes.get("name"));
-            return new ProviderIdentity("github", String.valueOf(attributes.get("id")),
+            return subject == null ? null : new ProviderIdentity("github", subject,
                 text(attributes.get(GitHubEmails.VERIFIED_EMAIL)), name != null ? name : text(attributes.get("login")));
+        }
+
+        private static String subject(Object value) {
+            String subject = value == null ? null : String.valueOf(value).strip();
+            return subject == null || subject.isEmpty() ? null : subject;
         }
 
         private static String text(Object value) {
@@ -65,8 +78,10 @@ class OAuthAccounts {
         // 1. Linking to the signed-in account.
         if (linkUserId != null) {
             if (existing.isPresent()) {
-                return existing.get().id().equals(linkUserId)
-                    ? new Linked(existing.get()) : new Refused("identity_in_use");
+                if (!existing.get().id().equals(linkUserId)) {
+                    return new Refused("identity_in_use");
+                }
+                return existing.get().enabled() ? new Linked(existing.get()) : new Refused("account_disabled");
             }
             try {
                 return auth.addIdentity(linkUserId, identity(id, email))

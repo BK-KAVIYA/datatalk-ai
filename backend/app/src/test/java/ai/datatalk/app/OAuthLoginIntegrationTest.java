@@ -1,6 +1,8 @@
 package ai.datatalk.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 import ai.datatalk.ai.OllamaProvider;
 import ai.datatalk.mcp.DatabaseMcpClient;
@@ -24,6 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -60,6 +63,8 @@ class OAuthLoginIntegrationTest {
         properties.add("PUBLIC_SIGNUP_ENABLED", () -> "true");
         properties.add("GITHUB_CLIENT_ID", () -> "test-client");
         properties.add("GITHUB_CLIENT_SECRET", () -> "test-secret");
+        properties.add("TURNSTILE_SITE_KEY", () -> "site-key-for-tests");
+        properties.add("TURNSTILE_SECRET_KEY", () -> "secret-key-for-tests");
     }
 
     @TestConfiguration
@@ -92,6 +97,13 @@ class OAuthLoginIntegrationTest {
     DatabaseMcpClient mcp;
     @MockitoBean
     OllamaProvider ollama;
+    @MockitoBean
+    TurnstileVerifier turnstile;
+
+    @BeforeEach
+    void acceptCaptcha() {
+        when(turnstile.verify(any(), any())).thenReturn(true);
+    }
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
@@ -156,7 +168,10 @@ class OAuthLoginIntegrationTest {
     @Test
     void providerSignupSharesSignupRateLimit() throws Exception {
         String ip = ip();
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 3; i++) {
+            assertThat(emailSignup("seed" + SEQUENCE.incrementAndGet() + "@example.test", ip).statusCode()).isEqualTo(201);
+        }
+        for (int i = 0; i < 2; i++) {
             int id = SEQUENCE.incrementAndGet();
             assertThat(signIn(id, "limit" + id + "@example.test", ip).headers().firstValue("Location"))
                 .contains("/auth/complete");
@@ -166,6 +181,142 @@ class OAuthLoginIntegrationTest {
         var sixth = signIn(id, "limit" + id + "@example.test", ip);
         assertThat(sixth.headers().firstValue("Location")).contains("/login?error=rate_limited");
         assertThat(mongo.getCollection("users").countDocuments()).isEqualTo(before);
+        assertThat(emailSignup("seed" + SEQUENCE.incrementAndGet() + "@example.test", ip).statusCode()).isEqualTo(429);
+    }
+
+    @Test
+    void linkAttachesIdentityToSignedInUser() throws Exception {
+        String email = "linker" + SEQUENCE.incrementAndGet() + "@example.test";
+        JsonNode signup = mapper.readTree(emailSignup(email, ip()).body());
+        String token = signup.path("accessToken").asText();
+        String userId = signup.path("user").path("id").asText();
+
+        var link = link(token, "github");
+        assertThat(link.statusCode()).isEqualTo(200);
+        assertThat(mapper.readTree(link.body()).path("url").asText()).isEqualTo("/api/v1/auth/oauth2/authorization/github");
+        assertThat(link.headers().allValues("Set-Cookie")).filteredOn(c -> c.startsWith("datatalk_link="))
+            .singleElement().satisfies(c -> assertThat(c).contains("Path=/api/v1/auth/oauth2").contains("HttpOnly")
+                .contains("SameSite=Lax").contains("Max-Age=120"));
+        String ticket = cookie(link, "datatalk_link").orElseThrow();
+        assertThat(link.body()).doesNotContain(ticket);
+
+        int githubId = SEQUENCE.incrementAndGet();
+        var callback = signIn(githubId, "linked" + githubId + "@example.test", ip(), ticket);
+        assertThat(callback.statusCode()).isEqualTo(302);
+        assertThat(callback.headers().firstValue("Location")).contains("/settings?linked=github");
+        assertThat(callback.headers().allValues("Set-Cookie"))
+            .anyMatch(c -> c.startsWith("datatalk_link=;") && c.contains("Max-Age=0"))
+            .noneMatch(c -> c.startsWith("datatalk_refresh="));
+        assertThat(mongo.getCollection("auditLogs").countDocuments(
+            new Document("operation", "IDENTITY_LINKED").append("userId", userId))).isEqualTo(1);
+
+        var later = signIn(githubId, "linked" + githubId + "@example.test", ip());
+        assertThat(later.headers().firstValue("Location")).contains("/auth/complete");
+        assertThat(refreshedUserId(later)).isEqualTo(userId);
+
+        var identities = authed("GET", "/api/v1/auth/identities", token);
+        assertThat(identities.statusCode()).isEqualTo(200);
+        JsonNode body = mapper.readTree(identities.body());
+        assertThat(body.path("hasPassword").asBoolean()).isTrue();
+        assertThat(body.path("identities")).singleElement().satisfies(identity -> {
+            assertThat(identity.path("provider").asText()).isEqualTo("github");
+            assertThat(identity.path("email").asText()).isEqualTo("linked" + githubId + "@example.test");
+            assertThat(identity.path("linkedAt").asText()).isNotBlank();
+            assertThat(identity.has("subject")).isFalse();
+        });
+
+        var unlink = authed("DELETE", "/api/v1/auth/identities/github", token);
+        assertThat(unlink.statusCode()).isEqualTo(204);
+        assertThat(mongo.getCollection("auditLogs").countDocuments(
+            new Document("operation", "IDENTITY_UNLINKED").append("userId", userId))).isEqualTo(1);
+        assertThat(mapper.readTree(authed("GET", "/api/v1/auth/identities", token).body()).path("identities")).isEmpty();
+        assertThat(authed("DELETE", "/api/v1/auth/identities/github", token).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void linkTicketSingleUse() throws Exception {
+        String email = "single" + SEQUENCE.incrementAndGet() + "@example.test";
+        JsonNode signup = mapper.readTree(emailSignup(email, ip()).body());
+        String token = signup.path("accessToken").asText();
+        String ticket = cookie(link(token, "github"), "datatalk_link").orElseThrow();
+
+        int first = SEQUENCE.incrementAndGet();
+        assertThat(signIn(first, "first" + first + "@example.test", ip(), ticket).headers().firstValue("Location"))
+            .contains("/settings?linked=github");
+        // Replaying the same ticket is an ordinary sign-in: the new identity's email is the account's, so it is refused.
+        int second = SEQUENCE.incrementAndGet();
+        assertThat(signIn(second, email, ip(), ticket).headers().firstValue("Location"))
+            .contains("/login?error=email_in_use");
+        assertThat(identityOwner(String.valueOf(second))).isNull();
+        assertThat(identityOwner(String.valueOf(first))).isEqualTo(signup.path("user").path("id").asText());
+    }
+
+    @Test
+    void expiredLinkTicketSignsInInsteadOfLinking() throws Exception {
+        String email = "expired" + SEQUENCE.incrementAndGet() + "@example.test";
+        String token = mapper.readTree(emailSignup(email, ip()).body()).path("accessToken").asText();
+        String ticket = cookie(link(token, "github"), "datatalk_link").orElseThrow();
+        mongo.getCollection("linkTickets").updateMany(new Document(),
+            new Document("$set", new Document("expiresAt", java.util.Date.from(java.time.Instant.now().minusSeconds(1)))));
+
+        int githubId = SEQUENCE.incrementAndGet();
+        var callback = signIn(githubId, email, ip(), ticket);
+        assertThat(callback.headers().firstValue("Location")).contains("/login?error=email_in_use");
+        assertThat(callback.headers().allValues("Set-Cookie"))
+            .anyMatch(c -> c.startsWith("datatalk_link=;") && c.contains("Max-Age=0"));
+        assertThat(identityOwner(String.valueOf(githubId))).isNull();
+    }
+
+    @Test
+    void identityOwnedByOtherAccountRefused() throws Exception {
+        int githubId = SEQUENCE.incrementAndGet();
+        var owner = signIn(githubId, "owner" + githubId + "@example.test", ip());
+        String ownerId = refreshedUserId(owner);
+
+        String token = mapper.readTree(emailSignup("taker" + githubId + "@example.test", ip()).body())
+            .path("accessToken").asText();
+        String ticket = cookie(link(token, "github"), "datatalk_link").orElseThrow();
+        var callback = signIn(githubId, "owner" + githubId + "@example.test", ip(), ticket);
+        assertThat(callback.headers().firstValue("Location")).contains("/login?error=identity_in_use");
+        assertThat(cookie(callback, "datatalk_refresh")).isEmpty();
+        assertThat(identityOwner(String.valueOf(githubId))).isEqualTo(ownerId);
+    }
+
+    @Test
+    void cannotUnlinkLastMethod() throws Exception {
+        int githubId = SEQUENCE.incrementAndGet();
+        var signIn = signIn(githubId, "only" + githubId + "@example.test", ip());
+        var refresh = send(HttpRequest.newBuilder(api("/api/v1/auth/refresh"))
+            .header("Cookie", "datatalk_refresh=" + cookie(signIn, "datatalk_refresh").orElseThrow())
+            .POST(HttpRequest.BodyPublishers.noBody()));
+        String token = mapper.readTree(refresh.body()).path("accessToken").asText();
+
+        JsonNode identities = mapper.readTree(authed("GET", "/api/v1/auth/identities", token).body());
+        assertThat(identities.path("hasPassword").asBoolean()).isFalse();
+        assertThat(identities.path("identities")).hasSize(1);
+
+        var unlink = authed("DELETE", "/api/v1/auth/identities/github", token);
+        assertThat(unlink.statusCode()).isEqualTo(409);
+        assertThat(mapper.readTree(unlink.body()).path("message").asText()).isEqualTo("Keep at least one way to sign in.");
+        assertThat(identityOwner(String.valueOf(githubId))).isNotNull();
+    }
+
+    @Test
+    void linkRequiresSignedInUserConfiguredProviderAndSameSite() throws Exception {
+        var anonymous = send(HttpRequest.newBuilder(api("/api/v1/auth/oauth2/link/github"))
+            .POST(HttpRequest.BodyPublishers.noBody()));
+        assertThat(anonymous.statusCode()).isEqualTo(401);
+        assertThat(cookie(anonymous, "datatalk_link")).isEmpty();
+
+        String token = mapper.readTree(emailSignup("guard" + SEQUENCE.incrementAndGet() + "@example.test", ip()).body())
+            .path("accessToken").asText();
+        assertThat(link(token, "google").statusCode()).isEqualTo(404);
+        var crossSite = send(HttpRequest.newBuilder(api("/api/v1/auth/oauth2/link/github"))
+            .header("Authorization", "Bearer " + token).header("Sec-Fetch-Site", "cross-site")
+            .POST(HttpRequest.BodyPublishers.noBody()));
+        assertThat(crossSite.statusCode()).isEqualTo(403);
+        assertThat(cookie(crossSite, "datatalk_link")).isEmpty();
+        assertThat(authed("GET", "/api/v1/auth/identities", null).statusCode()).isEqualTo(401);
     }
 
     @Test
@@ -212,6 +363,11 @@ class OAuthLoginIntegrationTest {
     }
 
     private HttpResponse<String> signIn(int githubId, String email, String ip) throws Exception {
+        return signIn(githubId, email, ip, null);
+    }
+
+    /** A full GitHub sign-in; with {@code linkTicket} the callback also carries the {@code datatalk_link} cookie. */
+    private HttpResponse<String> signIn(int githubId, String email, String ip, String linkTicket) throws Exception {
         var start = start(ip);
         assertThat(start.statusCode()).isEqualTo(302);
         URI authorize = URI.create(start.headers().firstValue("Location").orElseThrow());
@@ -221,7 +377,43 @@ class OAuthLoginIntegrationTest {
         String oauthCookie = cookie(start, "datatalk_oauth").orElseThrow();
         return send(HttpRequest.newBuilder(api("/api/v1/auth/oauth2/callback/github?code=" + code(githubId, email)
                 + "&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8)))
-            .header("Cookie", "datatalk_oauth=" + oauthCookie).header("X-Forwarded-For", ip).GET());
+            .header("Cookie", "datatalk_oauth=" + oauthCookie
+                + (linkTicket == null ? "" : "; datatalk_link=" + linkTicket))
+            .header("X-Forwarded-For", ip).GET());
+    }
+
+    private HttpResponse<String> emailSignup(String email, String ip) throws Exception {
+        return send(HttpRequest.newBuilder(api("/api/v1/auth/signup")).header("Content-Type", "application/json")
+            .header("X-Forwarded-For", ip).POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(
+                java.util.Map.of("email", email, "password", "a-long-enough-password", "displayName", "Email User",
+                    "captchaToken", "ok")))));
+    }
+
+    private HttpResponse<String> link(String token, String provider) throws Exception {
+        return send(HttpRequest.newBuilder(api("/api/v1/auth/oauth2/link/" + provider))
+            .header("Authorization", "Bearer " + token).POST(HttpRequest.BodyPublishers.noBody()));
+    }
+
+    private HttpResponse<String> authed(String method, String path, String token) throws Exception {
+        var builder = HttpRequest.newBuilder(api(path)).method(method, HttpRequest.BodyPublishers.noBody());
+        if (token != null) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        return send(builder);
+    }
+
+    private String refreshedUserId(HttpResponse<String> signIn) throws Exception {
+        var refresh = send(HttpRequest.newBuilder(api("/api/v1/auth/refresh"))
+            .header("Cookie", "datatalk_refresh=" + cookie(signIn, "datatalk_refresh").orElseThrow())
+            .POST(HttpRequest.BodyPublishers.noBody()));
+        return mapper.readTree(refresh.body()).path("user").path("id").asText();
+    }
+
+    /** The id of the account holding GitHub identity {@code subject}, or null. */
+    private String identityOwner(String subject) {
+        Document user = mongo.getCollection("users").find(new Document("identities",
+            new Document("$elemMatch", new Document("provider", "github").append("subject", subject)))).first();
+        return user == null ? null : user.getString("_id");
     }
 
     private HttpResponse<String> start(String ip) throws Exception {
