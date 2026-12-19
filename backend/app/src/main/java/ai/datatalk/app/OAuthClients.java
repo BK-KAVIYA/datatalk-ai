@@ -36,7 +36,7 @@ class OAuthClients {
         return new InMemoryClientRegistrationRepository(registrations);
     }
 
-    /** Mirrors {@link PublicSettings}: a provider counts only when both its id and secret are non-blank. */
+    /** Uses {@link PublicSettings#providerConfigured}, the same rule that decides which providers are offered. */
     static class AnyProviderConfigured implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
@@ -45,11 +45,8 @@ class OAuthClients {
 
         private static boolean configured(ConditionContext context, String prefix) {
             var env = context.getEnvironment();
-            return hasText(env.getProperty(prefix + "_CLIENT_ID")) && hasText(env.getProperty(prefix + "_CLIENT_SECRET"));
-        }
-
-        private static boolean hasText(String value) {
-            return value != null && !value.isBlank();
+            return PublicSettings.providerConfigured(env.getProperty(prefix + "_CLIENT_ID"),
+                env.getProperty(prefix + "_CLIENT_SECRET"));
         }
     }
 }

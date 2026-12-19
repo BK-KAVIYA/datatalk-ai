@@ -57,7 +57,8 @@ final class GitHubEmails {
                 return user;
             }
             Map<String, Object> attributes = new HashMap<>(user.getAttributes());
-            fetch(client, userRequest.getAccessToken().getTokenValue()).flatMap(GitHubEmails::primaryVerified)
+            String url = emailsUrl(userRequest.getClientRegistration().getProviderDetails().getUserInfoEndpoint().getUri());
+            fetch(client, url, userRequest.getAccessToken().getTokenValue()).flatMap(GitHubEmails::primaryVerified)
                 .ifPresent(email -> attributes.put(VERIFIED_EMAIL, email));
             String nameAttribute = userRequest.getClientRegistration().getProviderDetails()
                 .getUserInfoEndpoint().getUserNameAttributeName();
@@ -65,9 +66,14 @@ final class GitHubEmails {
         };
     }
 
-    private static Optional<List<Map<String, Object>>> fetch(HttpClient client, String token) {
+    /** The emails endpoint beside the registration's user-info endpoint ({@code .../user} becomes {@code .../user/emails}). */
+    static String emailsUrl(String userInfoUri) {
+        return userInfoUri != null && userInfoUri.endsWith("/user") ? userInfoUri + "/emails" : EMAILS_URL;
+    }
+
+    private static Optional<List<Map<String, Object>>> fetch(HttpClient client, String url, String token) {
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(EMAILS_URL)).timeout(TIMEOUT)
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(TIMEOUT)
                 .header("Authorization", "Bearer " + token)
                 .header("Accept", "application/vnd.github+json").GET().build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());

@@ -30,11 +30,11 @@ class PublicSettings {
                    @Value("${QUOTA_GLOBAL_DAILY_QUESTIONS:0}") int globalDailyQuestions) {
         this.publicMode = publicMode;
         this.baseUrl = baseUrl.strip();
-        if (!googleId.isBlank() && !googleSecret.isBlank()) {
+        if (providerConfigured(googleId, googleSecret)) {
             providers.add("google");
             credentials.put("google", new String[] {googleId.strip(), googleSecret.strip()});
         }
-        if (!githubId.isBlank() && !githubSecret.isBlank()) {
+        if (providerConfigured(githubId, githubSecret)) {
             providers.add("github");
             credentials.put("github", new String[] {githubId.strip(), githubSecret.strip()});
         }
@@ -43,6 +43,11 @@ class PublicSettings {
         this.dailyQuestions = dailyQuestions;
         this.maxInFlight = maxInFlight;
         this.globalDailyQuestions = globalDailyQuestions;
+    }
+
+    /** The one rule for whether a provider is on: both its client id and secret are non-blank. */
+    static boolean providerConfigured(String clientId, String clientSecret) {
+        return clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isBlank();
     }
 
     boolean publicMode() { return publicMode; }

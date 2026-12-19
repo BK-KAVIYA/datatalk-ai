@@ -197,6 +197,17 @@ class AuthService {
             Account.class, USERS));
     }
 
+    /**
+     * Attaches a provider identity to an enabled account that does not already have it. Empty when the account is
+     * missing, disabled or already linked. Throws {@link DuplicateKeyException} when another account holds the identity.
+     */
+    java.util.Optional<Account> addIdentity(String userId, Account.Identity identity) {
+        var target = query(where("_id").is(userId).and("enabled").is(true).and("identities").not().elemMatch(
+            where("provider").is(identity.provider()).and("subject").is(identity.subject())));
+        return java.util.Optional.ofNullable(mongo.findAndModify(target, new Update().push("identities", identity),
+            org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true), Account.class, USERS));
+    }
+
     /** Applies the password rules and returns the hash to store. */
     String hashPassword(String password) {
         if (!validPasswordSize(password) || password.length() < 12) {
@@ -229,7 +240,7 @@ class AuthService {
             Duration.between(now, session.expiresAt()), account.identity());
     }
 
-    private static String normalizeEmail(String email) {
+    static String normalizeEmail(String email) {
         return email.strip().toLowerCase(Locale.ROOT);
     }
 

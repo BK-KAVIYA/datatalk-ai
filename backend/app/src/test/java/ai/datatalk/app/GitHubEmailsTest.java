@@ -36,4 +36,12 @@ class GitHubEmailsTest {
         assertThat(GitHubEmails.verifiedOidcEmail(Map.of("email", "a@x.com"))).isEmpty();
         assertThat(GitHubEmails.verifiedOidcEmail(Map.of("email", "a@x.com", "email_verified", "true"))).isEmpty();
     }
+
+    @Test
+    void emailsUrlDerivedFromUserInfoUri() {
+        assertThat(GitHubEmails.emailsUrl("https://api.github.com/user")).isEqualTo("https://api.github.com/user/emails");
+        assertThat(GitHubEmails.emailsUrl("http://127.0.0.1:9999/user")).isEqualTo("http://127.0.0.1:9999/user/emails");
+        assertThat(GitHubEmails.emailsUrl("https://example.test/other")).isEqualTo("https://api.github.com/user/emails");
+        assertThat(GitHubEmails.emailsUrl(null)).isEqualTo("https://api.github.com/user/emails");
+    }
 }

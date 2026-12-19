@@ -154,8 +154,13 @@ class AuthController {
     }
 
     private ResponseCookie cookie(String value, Duration duration) {
+        return refreshCookie(value, duration, secureCookie);
+    }
+
+    /** The refresh cookie, shared with the provider sign-in handler so both set it identically. */
+    static ResponseCookie refreshCookie(String value, Duration duration, boolean secure) {
         return ResponseCookie.from(REFRESH_COOKIE, value)
-            .path("/api/v1/auth").httpOnly(true).secure(secureCookie).sameSite("Strict").maxAge(duration).build();
+            .path("/api/v1/auth").httpOnly(true).secure(secure).sameSite("Strict").maxAge(duration).build();
     }
 
     private void allowAuthentication(HttpServletRequest request) {
