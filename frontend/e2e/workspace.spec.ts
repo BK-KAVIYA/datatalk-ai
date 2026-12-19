@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 
 const timestamp = '2026-01-15T00:00:00Z'
 const session = {
@@ -25,7 +25,7 @@ const result = {
 
 const defaultOptions = { publicSignup: false, emailSignup: false, providers: [] as string[], turnstileSiteKey: null as string | null }
 
-async function workspace(page: Page, { signedIn = true, connections = [source], options = defaultOptions } = {}) {
+async function workspace(page: Page, { signedIn = true, connections = [source], options = defaultOptions, signup }: { signedIn?: boolean; connections?: typeof source[]; options?: typeof defaultOptions; signup?: (route: Route) => Promise<void> } = {}) {
   const available = [...connections]
   const members = [session.user]
   await page.route('**/api/v1/**', async (route) => {
@@ -35,6 +35,7 @@ async function workspace(page: Page, { signedIn = true, connections = [source], 
     if (path === '/auth/refresh') return signedIn ? respond(session) : route.fulfill({ status: 401 })
     if (path === '/auth/setup') return respond({ required: false })
     if (path === '/auth/options') return respond(options)
+    if (path === '/auth/signup' && signup) return signup(route)
     if (path === '/auth/signup') {
       expect(route.request().postDataJSON()).toEqual({ email: 'new@example.com', password: 'a-long-password-1', displayName: 'New User', captchaToken: 'test-token' })
       return route.fulfill({ status: 201, json: session })
@@ -191,10 +192,12 @@ test('renders streamed analytics results, query details, charts, and an export',
 
 test.describe('public sign-up', () => {
   const publicOptions = { publicSignup: true, emailSignup: true, providers: ['github', 'google'], turnstileSiteKey: 'site-key' }
-  async function stubTurnstile(page: Page) {
+  async function stubTurnstile(page: Page, counted = false) {
     await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', (route) => route.fulfill({
       contentType: 'text/javascript',
-      body: "window.turnstile = { render: (el, opts) => { opts.callback('test-token'); return 'id' }, remove() {}, reset() {} }",
+      body: counted
+        ? "window.__n = 0; window.turnstile = { render: (el, opts) => { opts.callback('test-token-' + (++window.__n)); return 'id' }, remove() {}, reset() {} }"
+        : "window.turnstile = { render: (el, opts) => { opts.callback('test-token'); return 'id' }, remove() {}, reset() {} }",
     }))
   }
 
@@ -240,5 +243,28 @@ test.describe('public sign-up', () => {
     await workspace(page, { signedIn: false })
     await page.goto('/auth/complete')
     await expect(page.getByRole('alert')).toHaveText('Sign-in failed. Please try again.')
+  })
+
+  test('resetsTurnstileAfterFailedSignup', async ({ page }) => {
+    await stubTurnstile(page, true)
+    const tokens: string[] = []
+    await workspace(page, {
+      signedIn: false, options: publicOptions,
+      signup: async (route) => {
+        tokens.push(route.request().postDataJSON().captchaToken)
+        if (tokens.length === 1) return route.fulfill({ status: 409, json: { message: 'Conflict.' } })
+        return route.fulfill({ status: 201, json: session })
+      },
+    })
+    await page.goto('/')
+    await page.getByRole('tab', { name: 'Create account' }).click()
+    await page.getByLabel('Display name').fill('New User')
+    await page.getByLabel('Email', { exact: true }).fill('new@example.com')
+    await page.getByLabel('Password', { exact: true }).fill('a-long-password-1')
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await expect(page.getByRole('heading', { name: 'Talk to your data.' })).toBeVisible()
+    expect(tokens).toEqual(['test-token-1', 'test-token-2'])
   })
 })

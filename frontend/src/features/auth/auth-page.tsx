@@ -35,6 +35,7 @@ type SignupFields = z.infer<typeof signupFields>
 function SignupForm({ siteKey, onError }: { siteKey: string | null; onError: (error: unknown) => void }) {
   const setSession = useWorkspace((state) => state.setSession)
   const [token, setToken] = useState<string | null>(null)
+  const [widget, setWidget] = useState(0)
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<SignupFields>({
     resolver: zodResolver(signupFields),
     defaultValues: { displayName: '', email: '', password: '' },
@@ -45,13 +46,15 @@ function SignupForm({ siteKey, onError }: { siteKey: string | null; onError: (er
       setSession(await api<Session>('/auth/signup', json('POST', { ...values, displayName: values.displayName.trim(), captchaToken: token }), false))
     } catch (exception) {
       onError(exception)
+      setToken(null)
+      setWidget((count) => count + 1)
     }
   }
   return <form onSubmit={handleSubmit(submit)}>
     <label>Display name<input autoComplete="name" {...register('displayName')} />{errors.displayName && <small className="field-error">{errors.displayName.message}</small>}</label>
     <label>Email<input type="email" autoComplete="username" {...register('email')} />{errors.email && <small className="field-error">{errors.email.message}</small>}</label>
     <label>Password<input type="password" autoComplete="new-password" {...register('password')} />{errors.password && <small className="field-error">{errors.password.message}</small>}</label>
-    {siteKey && <Turnstile siteKey={siteKey} onToken={setToken} />}
+    {siteKey && <Turnstile key={widget} siteKey={siteKey} onToken={setToken} />}
     <Button type="submit" disabled={isSubmitting || (siteKey != null && !token)}>{isSubmitting ? 'Please wait…' : 'Create account'}</Button>
   </form>
 }
